@@ -185,10 +185,14 @@ def _normalize_full_symbol_record(record: Record) -> Record:
         info["trade_mode"] = trade.get("trade_mode", info.get("trade_mode", 0))
         info["trade_stops_level"] = trade.get("trade_stops_level", info.get("trade_stops_level", 0))
         info["trade_freeze_level"] = trade.get("trade_freeze_level", info.get("trade_freeze_level", 0))
-        info["volume_min"] = trade.get("volume_min", info.get("volume_min", 0.0))
-        info["volume_max"] = trade.get("volume_max", info.get("volume_max", 0.0))
-        info["volume_step"] = trade.get("volume_step", info.get("volume_step", 0.0))
-        info["volume_limit"] = trade.get("volume_limit", info.get("volume_limit", 0.0))
+        # Only trade-sourced volume values are rescaled from wire units
+        # (10^8 per lot) to lots; fallback values stay as-is and the nested
+        # info["trade"] dict intentionally still holds wire units.
+        for key in ("volume_min", "volume_max", "volume_step", "volume_limit"):
+            if key in trade:
+                info[key] = float(trade[key]) / 10**8
+            else:
+                info[key] = info.get(key, 0.0)
         info["margin_initial"] = trade.get("margin_initial", info.get("margin_initial", 0.0))
         info["margin_maintenance"] = trade.get("margin_maintenance", info.get("margin_maintenance", 0.0))
         info["filling_mode"] = trade.get("trade_fill_flags", info.get("filling_mode", 0))

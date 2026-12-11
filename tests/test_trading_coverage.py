@@ -12,11 +12,13 @@ modify_position_sltp, modify_pending_order, cancel_pending_order,
 _detect_close_direction.
 """
 
+import asyncio
 import struct
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from pymt5._parsers import _normalize_full_symbol_record
 from pymt5.client import MT5WebClient
 from pymt5.constants import (
     CMD_GET_POSITIONS_ORDERS,
@@ -2067,6 +2069,262 @@ async def test_order_check_valid_request():
     assert result["retcode"] == 0
     assert result["balance"] == 10000.0
     assert "request" in result
+
+
+async def _order_check_wire_volumes_valid_min_scenario():
+    """Test order_check passes 0.01 DEAL at exact min from wire-unit volumes."""
+    client = _make_client()
+    normalized = _normalize_full_symbol_record(
+        {
+            "trade": {
+                "volume_min": 1000000,
+                "volume_max": 10000000000,
+                "volume_step": 1000000,
+                "volume_limit": 0,
+            }
+        }
+    )
+    info = _mock_symbol_info_record()
+    info.update(
+        {
+            "volume_min": normalized["volume_min"],
+            "volume_max": normalized["volume_max"],
+            "volume_step": normalized["volume_step"],
+            "volume_limit": normalized["volume_limit"],
+        }
+    )
+    client.symbol_info = AsyncMock(return_value=info)
+    client.symbol_info_tick = MagicMock(return_value={"ask": 1.1, "bid": 1.09})
+    client.get_account = AsyncMock(return_value=_mock_account(balance=10000.0, equity=10000.0, margin=0.0))
+    client.order_calc_margin = AsyncMock(return_value=100.0)
+    request = {
+        "action": TRADE_ACTION_DEAL,
+        "symbol": "EURUSD",
+        "type": ORDER_TYPE_BUY,
+        "volume": 0.01,
+        "price": 1.1,
+    }
+    result = await client.order_check(request)
+    assert result["retcode"] == 0
+
+
+def test_order_check_wire_volumes_valid_min_boundary_passes():
+    """Test order_check passes 0.01 DEAL at exact min from wire-unit volumes."""
+    asyncio.run(_order_check_wire_volumes_valid_min_scenario())
+
+
+async def _order_check_wire_volumes_below_min_scenario():
+    """Test order_check rejects 0.001 below the normalized symbol minimum."""
+    client = _make_client()
+    normalized = _normalize_full_symbol_record(
+        {
+            "trade": {
+                "volume_min": 1000000,
+                "volume_max": 10000000000,
+                "volume_step": 1000000,
+                "volume_limit": 0,
+            }
+        }
+    )
+    info = _mock_symbol_info_record()
+    info.update(
+        {
+            "volume_min": normalized["volume_min"],
+            "volume_max": normalized["volume_max"],
+            "volume_step": normalized["volume_step"],
+            "volume_limit": normalized["volume_limit"],
+        }
+    )
+    client.symbol_info = AsyncMock(return_value=info)
+    client.symbol_info_tick = MagicMock(return_value={"ask": 1.1, "bid": 1.09})
+    client.get_account = AsyncMock(return_value=_mock_account(balance=10000.0, equity=10000.0, margin=0.0))
+    client.order_calc_margin = AsyncMock(return_value=100.0)
+    request = {
+        "action": TRADE_ACTION_DEAL,
+        "symbol": "EURUSD",
+        "type": ORDER_TYPE_BUY,
+        "volume": 0.001,
+        "price": 1.1,
+    }
+    result = await client.order_check(request)
+    assert result["retcode"] == TRADE_RETCODE_INVALID_VOLUME
+    assert result["comment"] == "volume 0.001 is below symbol minimum 0.01"
+
+
+def test_order_check_wire_volumes_below_min_rejected():
+    """Test order_check rejects 0.001 below the normalized symbol minimum."""
+    asyncio.run(_order_check_wire_volumes_below_min_scenario())
+
+
+async def _order_check_wire_volumes_step_misalign_scenario():
+    """Test order_check rejects 0.015 that does not align with the volume step."""
+    client = _make_client()
+    normalized = _normalize_full_symbol_record(
+        {
+            "trade": {
+                "volume_min": 1000000,
+                "volume_max": 10000000000,
+                "volume_step": 1000000,
+                "volume_limit": 0,
+            }
+        }
+    )
+    info = _mock_symbol_info_record()
+    info.update(
+        {
+            "volume_min": normalized["volume_min"],
+            "volume_max": normalized["volume_max"],
+            "volume_step": normalized["volume_step"],
+            "volume_limit": normalized["volume_limit"],
+        }
+    )
+    client.symbol_info = AsyncMock(return_value=info)
+    client.symbol_info_tick = MagicMock(return_value={"ask": 1.1, "bid": 1.09})
+    client.get_account = AsyncMock(return_value=_mock_account(balance=10000.0, equity=10000.0, margin=0.0))
+    client.order_calc_margin = AsyncMock(return_value=100.0)
+    request = {
+        "action": TRADE_ACTION_DEAL,
+        "symbol": "EURUSD",
+        "type": ORDER_TYPE_BUY,
+        "volume": 0.015,
+        "price": 1.1,
+    }
+    result = await client.order_check(request)
+    assert result["retcode"] == TRADE_RETCODE_INVALID_VOLUME
+    assert result["comment"] == "volume 0.015 does not align with step 0.01"
+
+
+def test_order_check_wire_volumes_step_misalign_rejected():
+    """Test order_check rejects 0.015 that does not align with the volume step."""
+    asyncio.run(_order_check_wire_volumes_step_misalign_scenario())
+
+
+async def _order_check_wire_volumes_above_max_scenario():
+    """Test order_check rejects 101 above the normalized symbol maximum."""
+    client = _make_client()
+    normalized = _normalize_full_symbol_record(
+        {
+            "trade": {
+                "volume_min": 1000000,
+                "volume_max": 10000000000,
+                "volume_step": 1000000,
+                "volume_limit": 0,
+            }
+        }
+    )
+    info = _mock_symbol_info_record()
+    info.update(
+        {
+            "volume_min": normalized["volume_min"],
+            "volume_max": normalized["volume_max"],
+            "volume_step": normalized["volume_step"],
+            "volume_limit": normalized["volume_limit"],
+        }
+    )
+    client.symbol_info = AsyncMock(return_value=info)
+    client.symbol_info_tick = MagicMock(return_value={"ask": 1.1, "bid": 1.09})
+    client.get_account = AsyncMock(return_value=_mock_account(balance=10000.0, equity=10000.0, margin=0.0))
+    client.order_calc_margin = AsyncMock(return_value=100.0)
+    request = {
+        "action": TRADE_ACTION_DEAL,
+        "symbol": "EURUSD",
+        "type": ORDER_TYPE_BUY,
+        "volume": 101,
+        "price": 1.1,
+    }
+    result = await client.order_check(request)
+    assert result["retcode"] == TRADE_RETCODE_INVALID_VOLUME
+    assert result["comment"] == "volume 101.0 is above symbol maximum 100.0"
+
+
+def test_order_check_wire_volumes_above_max_rejected():
+    """Test order_check rejects 101 above the normalized symbol maximum."""
+    asyncio.run(_order_check_wire_volumes_above_max_scenario())
+
+
+async def _order_check_wire_volumes_valid_max_scenario():
+    """Test order_check passes 100.0 DEAL at exact max from wire-unit volumes."""
+    client = _make_client()
+    normalized = _normalize_full_symbol_record(
+        {
+            "trade": {
+                "volume_min": 1000000,
+                "volume_max": 10000000000,
+                "volume_step": 1000000,
+                "volume_limit": 0,
+            }
+        }
+    )
+    info = _mock_symbol_info_record()
+    info.update(
+        {
+            "volume_min": normalized["volume_min"],
+            "volume_max": normalized["volume_max"],
+            "volume_step": normalized["volume_step"],
+            "volume_limit": normalized["volume_limit"],
+        }
+    )
+    client.symbol_info = AsyncMock(return_value=info)
+    client.symbol_info_tick = MagicMock(return_value={"ask": 1.1, "bid": 1.09})
+    client.get_account = AsyncMock(return_value=_mock_account(balance=10000.0, equity=10000.0, margin=0.0))
+    client.order_calc_margin = AsyncMock(return_value=100.0)
+    request = {
+        "action": TRADE_ACTION_DEAL,
+        "symbol": "EURUSD",
+        "type": ORDER_TYPE_BUY,
+        "volume": 100.0,
+        "price": 1.1,
+    }
+    result = await client.order_check(request)
+    assert result["retcode"] == 0
+
+
+def test_order_check_wire_volumes_valid_max_boundary_passes():
+    """Test order_check passes 100.0 DEAL at exact max from wire-unit volumes."""
+    asyncio.run(_order_check_wire_volumes_valid_max_scenario())
+
+
+async def _order_check_wire_volumes_zero_limit_scenario():
+    """Test order_check passes 0.01 DEAL when normalized volume_limit is 0.0."""
+    client = _make_client()
+    normalized = _normalize_full_symbol_record(
+        {
+            "trade": {
+                "volume_min": 1000000,
+                "volume_max": 10000000000,
+                "volume_step": 1000000,
+                "volume_limit": 0,
+            }
+        }
+    )
+    assert normalized["volume_limit"] == 0.0
+    info = _mock_symbol_info_record()
+    info.update(
+        {
+            "volume_min": normalized["volume_min"],
+            "volume_max": normalized["volume_max"],
+            "volume_step": normalized["volume_step"],
+            "volume_limit": normalized["volume_limit"],
+        }
+    )
+    client.symbol_info = AsyncMock(return_value=info)
+    client.symbol_info_tick = MagicMock(return_value={"ask": 1.1, "bid": 1.09})
+    client.get_account = AsyncMock(return_value=_mock_account(balance=10000.0, equity=10000.0, margin=0.0))
+    client.order_calc_margin = AsyncMock(return_value=100.0)
+    request = {
+        "action": TRADE_ACTION_DEAL,
+        "symbol": "EURUSD",
+        "type": ORDER_TYPE_BUY,
+        "volume": 0.01,
+        "price": 1.1,
+    }
+    result = await client.order_check(request)
+    assert result["retcode"] == 0
+
+
+def test_order_check_wire_volumes_zero_limit_unlimited_passes():
+    """Test order_check passes 0.01 DEAL when normalized volume_limit is 0.0."""
+    asyncio.run(_order_check_wire_volumes_zero_limit_scenario())
 
 
 async def test_order_check_no_money():

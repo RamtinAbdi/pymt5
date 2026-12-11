@@ -1665,6 +1665,63 @@ def test_normalize_full_symbol_record_with_trade_bytes_valid():
     assert result["subscription"]["delay"] == 5
 
 
+def test_normalize_full_symbol_record_wire_volumes_to_lots():
+    """Test _normalize_full_symbol_record converts wire-unit volumes to lots."""
+    trade_buffer = SeriesCodec.serialize(
+        [
+            (PROP_FIXED_STRING, "Forex\\EURUSD", 256),
+            (PROP_I32, 0),
+            (PROP_I32, 0),
+            (PROP_U32, 4),
+            (PROP_I32, 0),
+            (PROP_I32, 0),
+            (PROP_U32, 0),
+            (PROP_U32, 0),
+            (PROP_U32, 0),
+            (PROP_U32, 0),
+            (PROP_U32, 0),
+            (PROP_U32, 0),
+            (PROP_U32, 0),
+            (PROP_U32, 0),
+            (PROP_U32, 0),
+            (PROP_U32, 0),
+            (PROP_U64, 0),
+            (PROP_U32, 0),
+            (PROP_U32, 0),
+            (PROP_U32, 0),
+            (PROP_U64, 1000000),
+            (PROP_U64, 10000000000),
+            (PROP_U64, 1000000),
+            (PROP_U64, 0),
+            (PROP_U32, 0),
+            (PROP_F64, 0.0),
+            (PROP_F64, 0.0),
+            (PROP_BYTES, b"\x00" * 64, 64),
+            (PROP_BYTES, b"\x00" * 64, 64),
+            (PROP_F64, 0.0),
+            (PROP_F64, 0.0),
+            (PROP_F64, 0.0),
+            (PROP_U32, 0),
+            (PROP_F64, 0.0),
+            (PROP_F64, 0.0),
+            (PROP_I32, 0),
+            (PROP_U32, 0),
+            (PROP_U32, 0),
+            (PROP_BYTES, b"\x00" * 56, 56),
+        ]
+    )
+    record = {
+        "trade": trade_buffer,
+        "schedule": struct.pack("<HH", 10, 20) * (7 * 16 * 2),
+        "subscription": struct.pack("<IBBH", 5, 1, 2, 0),
+    }
+    result = _normalize_full_symbol_record(record)
+    assert result["volume_min"] == 0.01
+    assert result["volume_max"] == 100.0
+    assert result["volume_step"] == 0.01
+    assert result["volume_limit"] == 0.0
+
+
 # Test building real account payload with documents
 def test_build_real_account_payload_with_documents():
     """Test _build_real_account_payload with document attachments."""
