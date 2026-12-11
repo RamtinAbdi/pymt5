@@ -1072,6 +1072,7 @@ async def test_get_rates():
     client.transport.send_command = AsyncMock(
         return_value=CommandResult(command=CMD_GET_RATES, code=0, body=bars_body),
     )
+    client.get_account = AsyncMock(return_value={"server_offset_time": 0})
     result = await client.get_rates("EURUSD", 1, 1700000000, 1700000120)
     assert len(result) == 2
     assert result[0]["time"] == 1700000000
@@ -1084,6 +1085,7 @@ async def test_get_rates_period_mapping():
     client.transport.send_command = AsyncMock(
         return_value=CommandResult(command=CMD_GET_RATES, code=0, body=b""),
     )
+    client.get_account = AsyncMock(return_value={"server_offset_time": 7200})
     await client.get_rates("EURUSD", 60, 0, 100)
     # Verify the command was sent (period mapping 60 -> PERIOD_H1)
     client.transport.send_command.assert_awaited_once()
@@ -1101,6 +1103,7 @@ async def test_get_rates_raw():
     client.transport.send_command = AsyncMock(
         return_value=CommandResult(command=CMD_GET_RATES, code=0, body=raw_body),
     )
+    client.get_account = AsyncMock(return_value={"server_offset_time": 0})
     result = await client.get_rates_raw("EURUSD", 1, 0, 100)
     assert result == raw_body
 
@@ -1136,6 +1139,7 @@ async def test_copy_rates_from_normal():
     client.transport.send_command = AsyncMock(
         return_value=CommandResult(command=CMD_GET_RATES, code=0, body=bars_body),
     )
+    client.get_account = AsyncMock(return_value={"server_offset_time": 0})
     result = await client.copy_rates_from("EURUSD", 1, 1700000000, 3)
     assert len(result) <= 3
 
@@ -1165,6 +1169,7 @@ async def test_copy_rates_from_pos_empty_bars():
     client.transport.send_command = AsyncMock(
         return_value=CommandResult(command=CMD_GET_RATES, code=0, body=b""),
     )
+    client.get_account = AsyncMock(return_value={"server_offset_time": 0})
     result = await client.copy_rates_from_pos("EURUSD", 1, 0, 5)
     assert result == []
 
@@ -1181,6 +1186,7 @@ async def test_copy_rates_from_pos_normal():
     client.transport.send_command = AsyncMock(
         return_value=CommandResult(command=CMD_GET_RATES, code=0, body=bars_body),
     )
+    client.get_account = AsyncMock(return_value={"server_offset_time": 0})
     result = await client.copy_rates_from_pos("EURUSD", 1, 2, 5)
     assert len(result) <= 5
 
@@ -2226,3 +2232,157 @@ def test_calc_margin_raw_bond_mode39():
     assert result is not None
     expected = 2.0 * 5.0 * 500.0 * 98.0 / 100.0
     assert abs(result - expected) < 1e-6
+
+
+# ===========================================================================
+# Server-offset packing for cmd=11 (plan 006)
+# ===========================================================================
+
+
+def _decode_rates_window(payload: bytes) -> tuple[int, int]:
+    """Decode cmd=11 from/to i32 fields at payload bytes 66 and 70."""
+    return struct.unpack_from("<i", payload, 66)[0], struct.unpack_from("<i", payload, 70)[0]
+
+
+def _make_offset_client(offset: int) -> MT5WebClient:
+    client = MT5WebClient()
+    client.transport.send_command = AsyncMock(
+        return_value=CommandResult(command=CMD_GET_RATES, code=0, body=b""),
+    )
+    client.get_account = AsyncMock(return_value={"server_offset_time": offset})
+    return client
+
+
+async def test_get_rates_server_offset_zero_leaves_window_unchanged():
+    client = _make_offset_client(0)
+    await client.get_rates("EURUSD", 1, 1000, 2000)
+    payload = client.transport.send_command.await_args.args[1]
+    assert _decode_rates_window(payload) == (1000, 2000)
+
+
+async def test_get_rates_server_offset_positive_7200_shifts_window():
+    client = _make_offset_client(7200)
+    await client.get_rates("EURUSD", 1, 1000, 2000)
+    payload = client.transport.send_command.await_args.args[1]
+    assert _decode_rates_window(payload) == (8200, 9200)
+
+
+async def test_get_rates_server_offset_negative_7200_shifts_window():
+    client = _make_offset_client(-7200)
+    await client.get_rates("EURUSD", 1, 1000, 2000)
+    payload = client.transport.send_command.await_args.args[1]
+    assert _decode_rates_window(payload) == (-6200, -5200)
+
+
+async def test_get_rates_server_offset_10800_shifts_window():
+    client = _make_offset_client(10800)
+    await client.get_rates("EURUSD", 1, 1000, 2000)
+    payload = client.transport.send_command.await_args.args[1]
+    assert _decode_rates_window(payload) == (11800, 12800)
+
+
+async def test_get_rates_raw_server_offset_shifts_window():
+    client = _make_offset_client(7200)
+    await client.get_rates_raw("EURUSD", 1, 1000, 2000)
+    payload = client.transport.send_command.await_args.args[1]
+    assert _decode_rates_window(payload) == (8200, 9200)
+
+
+async def test_copy_rates_range_server_offset_shifts_window_once():
+    client = _make_offset_client(7200)
+    await client.copy_rates_range("EURUSD", 1, 1000, 2000)
+    payload = client.transport.send_command.await_args.args[1]
+    assert _decode_rates_window(payload) == (8200, 9200)
+
+
+async def test_get_rates_missing_server_offset_uncached_and_retried():
+    client = _make_offset_client(7200)
+    client.get_account = AsyncMock(side_effect=[{}, {"server_offset_time": 7200}])
+    await client.get_rates("EURUSD", 1, 1000, 2000)
+    first_payload = client.transport.send_command.await_args_list[0].args[1]
+    assert _decode_rates_window(first_payload) == (1000, 2000)
+    await client.get_rates("EURUSD", 1, 1000, 2000)
+    second_payload = client.transport.send_command.await_args_list[1].args[1]
+    assert _decode_rates_window(second_payload) == (8200, 9200)
+    assert client.get_account.await_count == 2
+
+
+async def test_get_rates_fetches_server_offset_once_for_two_calls():
+    client = _make_offset_client(7200)
+    await client.get_rates("EURUSD", 1, 1000, 2000)
+    await client.get_rates("EURUSD", 1, 1000, 2000)
+    assert client.get_account.await_count == 1
+    payloads = [_decode_rates_window(call.args[1]) for call in client.transport.send_command.await_args_list]
+    assert payloads == [(8200, 9200), (8200, 9200)]
+
+
+async def test_get_rates_bad_bar_format_does_not_fetch_server_offset():
+    client = _make_offset_client(7200)
+    with pytest.raises(ValueError, match="bar_format"):
+        await client.get_rates("EURUSD", 1, 1000, 2000, bar_format="bad")
+    client.get_account.assert_not_awaited()
+    client.transport.send_command.assert_not_awaited()
+
+
+async def test_invalidate_symbol_cache_clears_server_offset():
+    client = _make_offset_client(7200)
+    await client.get_rates("EURUSD", 1, 1000, 2000)
+    first_payload = client.transport.send_command.await_args.args[1]
+    assert _decode_rates_window(first_payload) == (8200, 9200)
+    client.get_account.return_value = {"server_offset_time": 10800}
+    client.invalidate_symbol_cache()
+    await client.get_rates("EURUSD", 1, 1000, 2000)
+    second_payload = client.transport.send_command.await_args_list[1].args[1]
+    assert _decode_rates_window(second_payload) == (11800, 12800)
+    assert client.get_account.await_count == 2
+
+
+async def test_get_rates_negative_window_shifted_by_server_offset():
+    client = _make_offset_client(7200)
+    await client.get_rates("EURUSD", 1, -100, 0)
+    payload = client.transport.send_command.await_args.args[1]
+    assert _decode_rates_window(payload) == (7100, 7200)
+
+
+async def test_get_rates_zero_window_shifted_by_server_offset():
+    client = _make_offset_client(7200)
+    await client.get_rates("EURUSD", 1, 0, 0)
+    payload = client.transport.send_command.await_args.args[1]
+    assert _decode_rates_window(payload) == (7200, 7200)
+
+
+async def test_get_rates_transport_identity_guard_refetches_server_offset():
+    client = MT5WebClient()
+    transport_a = client.transport
+    transport_a.send_command = AsyncMock(
+        return_value=CommandResult(command=CMD_GET_RATES, code=0, body=b""),
+    )
+    client.get_account = AsyncMock(
+        side_effect=[{"server_offset_time": 7200}, {"server_offset_time": 10800}],
+    )
+    await client.get_rates("EURUSD", 1, 1000, 2000)
+    first_payload = transport_a.send_command.await_args.args[1]
+    assert _decode_rates_window(first_payload) == (8200, 9200)
+    transport_b = MT5WebClient().transport
+    transport_b.send_command = AsyncMock(
+        return_value=CommandResult(command=CMD_GET_RATES, code=0, body=b""),
+    )
+    client.transport = transport_b
+    await client.get_rates("EURUSD", 1, 1000, 2000)
+    second_payload = transport_b.send_command.await_args.args[1]
+    assert _decode_rates_window(second_payload) == (11800, 12800)
+    assert client.get_account.await_count == 2
+
+
+async def test_get_rates_server_offset_fetch_failure_propagates_and_retries():
+    client = _make_offset_client(7200)
+    client.get_account = AsyncMock(
+        side_effect=[ProtocolError("account fetch failed"), {"server_offset_time": 7200}],
+    )
+    with pytest.raises(ProtocolError, match="account fetch failed"):
+        await client.get_rates("EURUSD", 1, 1000, 2000)
+    client.transport.send_command.assert_not_awaited()
+    await client.get_rates("EURUSD", 1, 1000, 2000)
+    payload = client.transport.send_command.await_args.args[1]
+    assert _decode_rates_window(payload) == (8200, 9200)
+    assert client.get_account.await_count == 2

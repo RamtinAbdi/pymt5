@@ -82,6 +82,7 @@ class _MarketDataMixin(_CurrencyMixin):
     # Attributes provided by MT5WebClient.__init__
     transport: MT5WebSocketTransport
     _rate_bar_format: str = "auto"
+    _server_offset_cache: tuple[int, int] | None = None
     _symbols: dict[str, SymbolInfo]
     _symbols_by_id: dict[int, SymbolInfo]
     _full_symbols: dict[str, Record]
@@ -105,6 +106,7 @@ class _MarketDataMixin(_CurrencyMixin):
 
         def _fail_last_error(self, code: int, message: str) -> _T | None: ...
         def _clear_last_error(self) -> None: ...
+        async def get_account(self) -> Record: ...
 
     def _is_symbol_cache_valid(self) -> bool:
         """Check whether the symbol cache is still valid.
@@ -132,6 +134,18 @@ class _MarketDataMixin(_CurrencyMixin):
         unknown_symbols = getattr(self, "_unknown_symbol_misses", None)
         if unknown_symbols is not None:
             unknown_symbols.clear()
+        self._server_offset_cache = None
+
+    async def _server_offset_seconds(self) -> int:
+        cached = getattr(self, "_server_offset_cache", None)
+        if cached is not None and cached[0] == id(self.transport):
+            return int(cached[1])
+        account = await self.get_account()
+        if "server_offset_time" not in account:
+            return 0
+        offset = int(account["server_offset_time"])
+        self._server_offset_cache = (id(self.transport), offset)
+        return offset
 
     async def load_symbols(self, use_gzip: bool = True) -> dict[str, SymbolInfo]:
         """Load symbols and build internal cache for name->id lookup.
@@ -632,17 +646,20 @@ class _MarketDataMixin(_CurrencyMixin):
             List of bar dicts with time, open, high, low, close, tick_volume,
             and spread; extended bars also include real_volume.
 
+        request windows are UNIX seconds converted to server clock; returned time values are server-clock seconds.
+
         """
         selected_format = self._rate_bar_format if bar_format is None else bar_format
         _validate_rate_bar_format(selected_format)
+        offset = await self._server_offset_seconds()
         mapped = PERIOD_MAP.get(period_minutes, period_minutes)
         # Wire timestamps are signed i32 seconds, so dates beyond 2038 cannot be represented.
         payload = SeriesCodec.serialize(
             [
                 (PROP_FIXED_STRING, symbol[:32], 64),
                 (PROP_U16, mapped),
-                (PROP_I32, from_ts),
-                (PROP_I32, to_ts),
+                (PROP_I32, from_ts + offset),
+                (PROP_I32, to_ts + offset),
             ]
         )
         result = await self.transport.send_command(CMD_GET_RATES, payload)
@@ -651,15 +668,19 @@ class _MarketDataMixin(_CurrencyMixin):
         return _parse_rate_bars(result.body, selected_format)
 
     async def get_rates_raw(self, symbol: str, period_minutes: int, from_ts: int, to_ts: int) -> bytes:
-        """Get raw rate bytes (for debugging)."""
+        """Get raw rate bytes (for debugging).
+
+        request windows are UNIX seconds converted to server clock; returned time values are server-clock seconds.
+        """
+        offset = await self._server_offset_seconds()
         mapped = PERIOD_MAP.get(period_minutes, period_minutes)
         # Wire timestamps are signed i32 seconds, so dates beyond 2038 cannot be represented.
         payload = SeriesCodec.serialize(
             [
                 (PROP_FIXED_STRING, symbol[:32], 64),
                 (PROP_U16, mapped),
-                (PROP_I32, from_ts),
-                (PROP_I32, to_ts),
+                (PROP_I32, from_ts + offset),
+                (PROP_I32, to_ts + offset),
             ]
         )
         result = await self.transport.send_command(CMD_GET_RATES, payload)
@@ -676,7 +697,10 @@ class _MarketDataMixin(_CurrencyMixin):
         *,
         bar_format: str | None = None,
     ) -> RecordList:
-        """Official-style range wrapper for cmd=11 bars."""
+        """Official-style range wrapper for cmd=11 bars.
+
+        passes UNIX seconds to get_rates, which performs the conversion
+        """
         period_minutes = _normalize_timeframe_minutes(timeframe)
         return await self.get_rates(
             symbol,
@@ -695,7 +719,10 @@ class _MarketDataMixin(_CurrencyMixin):
         *,
         bar_format: str | None = None,
     ) -> RecordList:
-        """Best-effort official-style wrapper returning bars up to date_from."""
+        """Best-effort official-style wrapper returning bars up to date_from.
+
+        passes UNIX seconds to get_rates, which performs the conversion
+        """
         if bar_format is not None:
             _validate_rate_bar_format(bar_format)
         if count <= 0:
@@ -721,7 +748,10 @@ class _MarketDataMixin(_CurrencyMixin):
         *,
         bar_format: str | None = None,
     ) -> RecordList:
-        """Best-effort current-bar-relative wrapper built on cmd=11 history."""
+        """Best-effort current-bar-relative wrapper built on cmd=11 history.
+
+        passes UNIX seconds to get_rates, which performs the conversion
+        """
         if bar_format is not None:
             _validate_rate_bar_format(bar_format)
         if start_pos < 0:
