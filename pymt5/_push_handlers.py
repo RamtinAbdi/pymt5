@@ -280,6 +280,13 @@ class _PushHandlersMixin:
             warning_keys = set()
             self._tick_price_warning_keys = warning_keys
 
+        def report_unknown_symbol(symbol_id: int) -> None:
+            key = (f"unknown:{symbol_id}", "unknown_symbol")
+            if key in warning_keys:
+                return
+            warning_keys.add(key)
+            logger.warning("tick for unknown symbol_id=%s passed through unscaled; call load_symbols()", symbol_id)
+
         def report_auto_decision(symbol: str, decision: str, raw: float, parsed: float) -> None:
             key = (symbol or "<unknown>", "auto")
             if key in warning_keys:
@@ -301,6 +308,7 @@ class _PushHandlersMixin:
             getattr(self, "_tick_price_mode", "auto"),
             getattr(self, "_tick_price_modes", {}),
             report_auto_decision,
+            on_unknown_symbol=report_unknown_symbol,
         )
 
     def on_tick(self, callback: Callable[[RecordList], Awaitable[None] | None]) -> Callable:

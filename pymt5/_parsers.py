@@ -343,6 +343,7 @@ def _parse_tick_batch(
     price_mode: TickPriceMode = "auto",
     symbol_price_modes: Mapping[str, TickPriceMode] | None = None,
     on_auto_decision: Callable[[str, str, float, float], None] | None = None,
+    on_unknown_symbol: Callable[[int], None] | None = None,
 ) -> RecordList:
     """Parse a batch of ticks from a CMD_TICK_PUSH body.
 
@@ -379,6 +380,8 @@ def _parse_tick_batch(
                     selected_mode,
                     on_auto_decision if selected_mode == "auto" else None,
                 )
+        elif on_unknown_symbol is not None:
+            on_unknown_symbol(symbol_id)
 
         # Merge with the latest tick in this batch first, then fall back to cache
         # for fields the server sent as 0.0 (meaning "unchanged").

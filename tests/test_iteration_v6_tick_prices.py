@@ -91,6 +91,31 @@ def test_scaling_matrix_eurusd_offline_parse() -> None:
     assert ticks[0]["bid"] == pytest.approx(1.0816)
 
 
+def test_unknown_symbol_warns_once_per_id_passes_raw(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    client = _client("EURUSD", 5)
+    monkeypatch.setattr("pymt5._push_handlers.logger", logging.getLogger("tests.iteration_v6.tick_prices_unknown"))
+    caplog.set_level(logging.WARNING, logger="tests.iteration_v6.tick_prices_unknown")
+    expected = [
+        (108160.0, 108170.0, 108165.0),
+        (108161.0, 108171.0, 108166.0),
+        (108162.0, 108172.0, 108167.0),
+        (127150.0, 127160.0, 127155.0),
+    ]
+    body = b"".join(
+        _tick_body(symbol_id=99, bid=expected[i][0], ask=expected[i][1], last=expected[i][2]) for i in range(3)
+    ) + _tick_body(symbol_id=100, bid=expected[3][0], ask=expected[3][1], last=expected[3][2])
+    ticks = client._parse_ticks(body)
+    messages = [record.message for record in caplog.records if "unknown symbol_id" in record.message]
+    assert len(messages) == 2
+    assert len(ticks) == 4
+    for tick, (bid, ask, last) in zip(ticks, expected, strict=True):
+        assert tick["bid"] == bid
+        assert tick["ask"] == ask
+        assert tick["last"] == last
+
+
 def test_symbol_override_beats_global_mode_and_is_case_insensitive() -> None:
     client = _client("EURUSD", 5, "normalized", {"eurusd": "scaled"})
     client._symbols_by_id[2] = SymbolInfo(name="GBPUSD", symbol_id=2, digits=5)
