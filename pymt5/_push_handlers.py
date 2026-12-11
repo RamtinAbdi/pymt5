@@ -70,6 +70,27 @@ logger = get_logger("pymt5.client")
 
 # Specific exceptions for push handler parsing failures
 _PARSE_ERRORS = (struct.error, KeyError, ValueError, TypeError, IndexError)
+
+_LAYOUT_WARN_KEYS: set[tuple[str, int, str]] = set()
+
+
+def _warn_once(cmd: str, build: int, reason: str) -> None:
+    """Warn once per retained ``(cmd, build, reason)`` key.
+
+    The key set is capped at 64 entries: when adding a new key at the
+    cap, a single arbitrary entry is evicted via ``pop()`` first (not
+    clear-all, and no strict FIFO order is claimed). An evicted key
+    may warn again later.
+    """
+    key = (cmd, build, reason)
+    if key in _LAYOUT_WARN_KEYS:
+        return
+    if len(_LAYOUT_WARN_KEYS) >= 64:
+        _LAYOUT_WARN_KEYS.pop()
+    _LAYOUT_WARN_KEYS.add(key)
+    logger.warning("layout fallback cmd=%s build=%s reason=%s", cmd, build, reason)
+
+
 _EventT = TypeVar("_EventT")
 
 
@@ -145,16 +166,39 @@ def _parse_optional_counted_segment(
 def _parse_trade_result_payload(body: bytes, server_build: int = 0) -> dict[str, Any]:
     """Parse action and optional response sections from a ``cmd=19`` push body.
 
-    Build 6380 servers use the ``*_6380`` layouts; every other build uses
-    the legacy layouts extracted from the older Web Terminal bundle.
+    Known legacy builds (``0 < build < 6380``) use the legacy layouts;
+    build 6380 at its exact lengths uses the ``*_6380`` layouts; every
+    other build/length combination is selected by frame length alone.
     """
-    is_6380 = server_build == 6380
-    if isinstance(server_build, int) and server_build > 6380:
-        logger.warning("unmodeled server_build %d for cmd=19; using legacy layout", server_build)
-    push_schema = TRADE_RESULT_PUSH_6380_SCHEMA if is_6380 else TRADE_RESULT_PUSH_SCHEMA
-    push_names = TRADE_RESULT_PUSH_6380_FIELD_NAMES if is_6380 else TRADE_RESULT_PUSH_FIELD_NAMES
-    resp_schema = TRADE_RESULT_RESPONSE_6380_SCHEMA if is_6380 else TRADE_RESULT_RESPONSE_SCHEMA
-    resp_names = TRADE_RESULT_RESPONSE_6380_FIELD_NAMES if is_6380 else TRADE_RESULT_RESPONSE_FIELD_NAMES
+    is_int_build = isinstance(server_build, int)
+    build_key = server_build if is_int_build else 0
+    legacy_action = get_series_size(TRADE_RESULT_PUSH_SCHEMA)
+    legacy_total = legacy_action + get_series_size(TRADE_RESULT_RESPONSE_SCHEMA)
+    f6380_action = get_series_size(TRADE_RESULT_PUSH_6380_SCHEMA)
+    f6380_total = f6380_action + get_series_size(TRADE_RESULT_RESPONSE_6380_SCHEMA)
+    length = len(body)
+    if is_int_build and 0 < server_build < 6380:
+        use_6380 = False
+    elif (
+        is_int_build
+        and server_build == 6380
+        and length in (f6380_total, f6380_action)
+        or length
+        in (
+            f6380_total,
+            f6380_action,
+        )
+    ):
+        use_6380 = True
+    elif length in (legacy_total, legacy_action):
+        use_6380 = False
+    else:
+        _warn_once("cmd=19", build_key, "unknown-length")
+        use_6380 = False
+    push_schema = TRADE_RESULT_PUSH_6380_SCHEMA if use_6380 else TRADE_RESULT_PUSH_SCHEMA
+    push_names = TRADE_RESULT_PUSH_6380_FIELD_NAMES if use_6380 else TRADE_RESULT_PUSH_FIELD_NAMES
+    resp_schema = TRADE_RESULT_RESPONSE_6380_SCHEMA if use_6380 else TRADE_RESULT_RESPONSE_SCHEMA
+    resp_names = TRADE_RESULT_RESPONSE_6380_FIELD_NAMES if use_6380 else TRADE_RESULT_RESPONSE_FIELD_NAMES
     action_size = get_series_size(push_schema)
     resp_size = get_series_size(resp_schema)
     data: dict[str, Any] = {}
@@ -179,6 +223,27 @@ _TRADE_UPDATE_6380_TAIL_FIELD_NAMES = [
     "wire_field_4",
     "wire_field_5",
 ]
+
+
+def _tiles_6380(body: bytes) -> bool:
+    """Return whether ``body`` exactly tiles the build-6380 cmd=10 framing.
+
+    Pure arithmetic probe: reads only ``update_type`` and never logs or
+    calls any parser.
+    """
+    if len(body) < 4:
+        return False
+    update_type = struct.unpack_from("<I", body, 0)[0]
+    if update_type == 0:
+        block_size = _TRADE_UPDATE_6380_HEADER_SIZE + get_series_size(ORDER_SCHEMA)
+        return len(body) >= block_size and len(body) % block_size == 0
+    if update_type == 2:
+        deal_size = get_series_size(DEAL_SCHEMA)
+        pos_size = get_series_size(POSITION_SCHEMA)
+        tail_size = get_series_size(TRADE_UPDATE_BALANCE_SCHEMA)
+        min_len = _TRADE_UPDATE_6380_HEADER_SIZE + deal_size + tail_size
+        return len(body) >= min_len and (len(body) - min_len) % pos_size == 0
+    return False
 
 
 def _parse_trade_transaction_6380(body: bytes) -> dict[str, Any] | None:
@@ -236,10 +301,11 @@ def _parse_trade_transaction_6380(body: bytes) -> dict[str, Any] | None:
         data["balance_info"] = dict(zip(_TRADE_UPDATE_6380_TAIL_FIELD_NAMES, tail_vals))
         return data
     logger.warning(
-        "unknown cmd=10 update_type %d on build 6380 (len=%d); returning header only",
+        'unknown cmd=10 update_type %d on build 6380 (len=%d); returning header only with "unparsed": True marker',
         update_type,
         len(body),
     )
+    data["unparsed"] = True
     return data
 
 
@@ -547,7 +613,13 @@ class _PushHandlersMixin:
         Build 6380 servers use a dedicated framing (12-byte header plus
         legacy-sized ORDER/DEAL/POSITION records), selected automatically
         by server build; this layout was verified against real demo
-        execution frames. The legacy parser supports:
+        execution frames. At unknown/future builds (0, >6380, non-int)
+        the layout is selected by frame shape instead: frames that
+        exactly tile the 6380 framing parse as 6380, full legacy frames
+        parse with the legacy parser, and untileable frames drop with a
+        once-only layout warning. Known legacy builds (0 < build <
+        6380) always use the legacy parser, including partial delivery.
+        The legacy parser supports:
         - type=2: Balance update with deals and positions arrays
         - type!=2: Order transaction (add/update/delete)
 
@@ -559,27 +631,15 @@ class _PushHandlersMixin:
         - For transactions: 'flag_mask', 'transaction_id', 'transaction_type', 'order'
           (legacy builds) or 'orders', 'order' (build 6380; legacy
           flag_mask/transaction_id/transaction_type keys absent)
-        - Unknown update types on build 6380: header fields only
+        - Unknown update types on build 6380: header fields + "unparsed": True
         """
 
         def _handler(result: CommandResult) -> Awaitable[None] | None:
             if result.code != 0:
                 logger.warning("dropping cmd=%d push with code=%d", result.command, result.code)
                 return None
-            try:
-                body = result.body
-                if len(body) < 4:
-                    return None
-                if self.transport.server_build == 6380:
-                    parsed = _parse_trade_transaction_6380(body)
-                    if parsed is None:
-                        return None
-                    return callback(parsed)
-                if isinstance(self.transport.server_build, int) and self.transport.server_build > 6380:
-                    logger.warning(
-                        "unmodeled server_build %d for cmd=10; using legacy layout",
-                        self.transport.server_build,
-                    )
+
+            def _legacy(body: bytes) -> dict[str, Any] | None:
                 update_type = struct.unpack_from("<I", body, 0)[0]
                 data: dict[str, Any] = {"update_type": update_type}
                 if update_type == 2:
@@ -614,10 +674,58 @@ class _PushHandlersMixin:
                     if len(body) >= offset + order_size:
                         order_vals = SeriesCodec.parse_at(body, ORDER_SCHEMA, offset)
                         data["order"] = dict(zip(ORDER_FIELD_NAMES, order_vals))
+                return data
+
+            deliver: dict[str, Any] | None = None
+            try:
+                body = result.body
+                if len(body) < 4:
+                    return None
+                build = self.transport.server_build
+                if build == 6380:
+                    parsed = _parse_trade_transaction_6380(body)
+                    if parsed is None:
+                        return None
+                    return callback(parsed)
+                if isinstance(build, int) and 0 < build < 6380:
+                    legacy_data = _legacy(body)
+                    if legacy_data is None:
+                        return None
+                    deliver = legacy_data
+                else:
+                    build_key = build if isinstance(build, int) else 0
+                    if _tiles_6380(body):
+                        parsed = _parse_trade_transaction_6380(body)
+                        if parsed is None:
+                            _warn_once("cmd=10", build_key, "untileable")
+                            return None
+                        deliver = parsed
+                    else:
+                        update_type = struct.unpack_from("<I", body, 0)[0]
+                        if update_type == 2:
+                            legacy_possible = True
+                        else:
+                            txn_size = get_series_size(TRADE_TRANSACTION_SCHEMA)
+                            order_size = get_series_size(ORDER_SCHEMA)
+                            legacy_possible = len(body) >= 4 + txn_size + order_size
+                        if not legacy_possible:
+                            _warn_once("cmd=10", build_key, "untileable")
+                            return None
+                        try:
+                            legacy_data = _legacy(body)
+                        except _PARSE_ERRORS as exc:
+                            logger.error("trade transaction push parse error: %s", exc)
+                            _warn_once("cmd=10", build_key, "untileable")
+                            return None
+                        if legacy_data is None:
+                            _warn_once("cmd=10", build_key, "untileable")
+                            return None
+                        deliver = legacy_data
             except _PARSE_ERRORS as exc:
                 logger.error("trade transaction push parse error: %s", exc)
                 return None
-            return callback(data)
+            assert deliver is not None
+            return callback(deliver)
 
         self.transport.on(CMD_TRADE_UPDATE_PUSH, _handler)
         return _handler

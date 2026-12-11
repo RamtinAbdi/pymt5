@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+import pymt5._push_handlers as _push_handlers
 from pymt5._push_handlers import _parse_trade_result_payload, _PushHandlersMixin
 from pymt5._trading import _TradingMixin
 from pymt5.constants import (
@@ -1301,7 +1302,7 @@ class TestOnTradeResult:
         assert result["ask"] == 3691.75
 
         # The same body under the legacy layout must not yield the retcode.
-        legacy = _parse_trade_result_payload(body, server_build=0)
+        legacy = _parse_trade_result_payload(body, server_build=6320)
         assert legacy["result"]["retcode"] != 10009
 
     def test_on_trade_result_6380_uses_build_schema(self) -> None:
@@ -1349,8 +1350,8 @@ class TestOnTradeResult:
         assert action_only["comment"] == "gold6380"
         assert "result" not in action_only
         partial = _parse_trade_result_payload(body[:379], server_build=6380)
-        assert partial["comment"] == "gold6380"
-        assert "result" not in partial
+        assert partial["comment"] != "gold6380"
+        assert partial["result"]["retcode"] != 10009
 
     def test_on_trade_result_event_6380_uses_build_schema(self) -> None:
         client = MockClient()
@@ -1586,7 +1587,8 @@ class TestOnTradeTransaction6380:
         assert data["positions"][1]["position_id"] == 123456789
         assert data["balance_info"]["balance"] == 9996.16
 
-    def test_unknown_update_type_header_only(self) -> None:
+    def test_unknown_update_type_header_only(self, caplog) -> None:
+        caplog.set_level("WARNING", logger="pymt5.client")
         callback = MagicMock()
         handler = self._handler_for(callback)
 
@@ -1596,10 +1598,13 @@ class TestOnTradeTransaction6380:
 
         callback.assert_called_once()
         data = callback.call_args[0][0]
-        assert data == {"update_type": 9, "wire_field_1": 12345, "wire_field_2": 7}
+        assert data == {"update_type": 9, "wire_field_1": 12345, "wire_field_2": 7, "unparsed": True}
+        warnings = [r for r in caplog.records if r.levelname == "WARNING" and '"unparsed"' in r.getMessage()]
+        assert len(warnings) == 1
 
     def test_legacy_path_when_build_is_not_6380(self) -> None:
         client = MockClient()
+        client.transport.server_build = 6320
         callback = MagicMock()
         client.on_trade_transaction(callback)
         handler = client.transport.on.call_args[0][1]
@@ -1624,6 +1629,7 @@ class TestOnTradeTransaction6380:
 class TestOnTradeTransaction:
     def test_balance_update_type_2(self) -> None:
         client = MockClient()
+        client.transport.server_build = 6320
         callback = MagicMock()
 
         client.on_trade_transaction(callback)
@@ -1657,6 +1663,7 @@ class TestOnTradeTransaction:
 
     def test_order_transaction_type_not_2(self) -> None:
         client = MockClient()
+        client.transport.server_build = 6320
         callback = MagicMock()
 
         client.on_trade_transaction(callback)
@@ -1687,6 +1694,7 @@ class TestOnTradeTransaction:
 
     def test_body_too_short_no_callback(self) -> None:
         client = MockClient()
+        client.transport.server_build = 6320
         callback = MagicMock()
 
         client.on_trade_transaction(callback)
@@ -1697,6 +1705,305 @@ class TestOnTradeTransaction:
         handler(result)
 
         callback.assert_not_called()
+
+
+@pytest.mark.parametrize("server_build", [0, 6381])
+def test_characterization_cmd19_380b_at_unknown_builds(server_build) -> None:
+    client = MockClient()
+    client.transport.server_build = server_build
+    callback = MagicMock()
+    client.on_trade_result(callback)
+    handler = client.transport.on.call_args[0][1]
+    body = _build_trade_result_push_body_6380_golden()
+    handler(CommandResult(command=CMD_TRADE_RESULT_PUSH, code=0, body=body))
+    callback.assert_called_once()
+    data = callback.call_args[0][0]
+    assert data["result"]["retcode"] == 10009
+
+
+@pytest.mark.parametrize("server_build", [0, 6381])
+def test_characterization_cmd10_type0_single_at_unknown_builds(server_build) -> None:
+    client = MockClient()
+    client.transport.server_build = server_build
+    callback = MagicMock()
+    client.on_trade_transaction(callback)
+    handler = client.transport.on.call_args[0][1]
+    body = _build_trade_update_6380_type0_body(executed=False)
+    handler(CommandResult(command=CMD_TRADE_UPDATE_PUSH, code=0, body=body))
+    callback.assert_called_once()
+    data = callback.call_args[0][0]
+    assert len(data["orders"]) == 1
+
+
+@pytest.mark.parametrize("server_build", [0, 6381])
+def test_characterization_cmd10_type0_multi_at_unknown_builds(server_build) -> None:
+    client = MockClient()
+    client.transport.server_build = server_build
+    callback = MagicMock()
+    client.on_trade_transaction(callback)
+    handler = client.transport.on.call_args[0][1]
+    body = _build_trade_update_6380_type0_body(executed=True)
+    handler(CommandResult(command=CMD_TRADE_UPDATE_PUSH, code=0, body=body))
+    callback.assert_called_once()
+    data = callback.call_args[0][0]
+    assert len(data["orders"]) == 2
+
+
+@pytest.mark.parametrize("server_build", [0, 6381])
+def test_characterization_cmd10_type2_760b_at_unknown_builds(server_build, caplog) -> None:
+    caplog.set_level("WARNING", logger="pymt5.client")
+    client = MockClient()
+    client.transport.server_build = server_build
+    callback = MagicMock()
+    client.on_trade_transaction(callback)
+    handler = client.transport.on.call_args[0][1]
+    body = _build_trade_update_6380_type2_body()
+    handler(CommandResult(command=CMD_TRADE_UPDATE_PUSH, code=0, body=body))
+    callback.assert_called_once()
+    data = callback.call_args[0][0]
+    assert len(data["deals"]) == 1
+    assert len(data["positions"]) == 1
+    assert data["balance_info"]["balance"] == 9996.16
+    errors = [
+        r for r in caplog.records if r.levelname == "ERROR" and "trade transaction push parse error" in r.getMessage()
+    ]
+    assert errors == []
+
+
+@pytest.mark.parametrize("length", [0, 351, 379, 381])
+@pytest.mark.parametrize("server_build", [0, 6380, 6381])
+def test_cmd19_length_matrix_build_independent(length, server_build, monkeypatch) -> None:
+    monkeypatch.setattr(_push_handlers, "_LAYOUT_WARN_KEYS", set())
+    golden = _build_trade_result_push_body_6380_golden()
+    body = golden[:length] if length <= 380 else golden + b"\x00" * (length - 380)
+    data = _parse_trade_result_payload(body, server_build=server_build)
+    if length == 0:
+        assert data == {}
+    elif length == 351:
+        assert "result" not in data
+    elif length == 379:
+        assert data["result"]["retcode"] != 10009
+        assert data["comment"] != "gold6380"
+    elif length == 381:
+        assert data["result"]["retcode"] != 10009
+
+
+@pytest.mark.parametrize("length", [240, 244, 352, 380])
+@pytest.mark.parametrize("server_build", [0, 6380, 6381])
+def test_cmd19_recognised_lengths_by_build(length, server_build, monkeypatch) -> None:
+    monkeypatch.setattr(_push_handlers, "_LAYOUT_WARN_KEYS", set())
+    golden = _build_trade_result_push_body_6380_golden()
+    data = _parse_trade_result_payload(golden[:length], server_build=server_build)
+    if length == 240:
+        assert data["comment"] == "gold6380"
+        assert "result" not in data
+    elif length == 244:
+        assert "result" not in data
+    elif length == 352:
+        assert data["result"]["retcode"] != 10009
+    elif length == 380:
+        assert data["result"]["retcode"] == 10009
+        assert data["result"]["comment"] == "done6380"
+
+
+def test_cmd19_380b_at_9999_parses_6380(monkeypatch) -> None:
+    monkeypatch.setattr(_push_handlers, "_LAYOUT_WARN_KEYS", set())
+    golden = _build_trade_result_push_body_6380_golden()
+    data = _parse_trade_result_payload(golden, server_build=9999)
+    assert data["result"]["retcode"] == 10009
+
+
+def test_cmd19_unknown_length_warns_once_per_build(caplog, monkeypatch) -> None:
+    monkeypatch.setattr(_push_handlers, "_LAYOUT_WARN_KEYS", set())
+    caplog.set_level("WARNING", logger="pymt5.client")
+    golden = _build_trade_result_push_body_6380_golden()
+    body = golden + b"\x00"
+    _parse_trade_result_payload(body, server_build=6381)
+    _parse_trade_result_payload(body, server_build=6381)
+    warnings = [r for r in caplog.records if r.levelname == "WARNING" and "layout fallback cmd=" in r.getMessage()]
+    assert len(warnings) == 1
+    assert "layout fallback cmd=cmd=19 build=6381 reason=unknown-length" in warnings[0].getMessage()
+    _parse_trade_result_payload(body, server_build=9999)
+    warnings = [r for r in caplog.records if r.levelname == "WARNING" and "layout fallback cmd=" in r.getMessage()]
+    assert len(warnings) == 2
+
+
+def test_cmd19_recognised_length_at_6381_no_layout_warning(caplog, monkeypatch) -> None:
+    monkeypatch.setattr(_push_handlers, "_LAYOUT_WARN_KEYS", set())
+    caplog.set_level("WARNING", logger="pymt5.client")
+    golden = _build_trade_result_push_body_6380_golden()
+    data = _parse_trade_result_payload(golden, server_build=6381)
+    assert data["result"]["retcode"] == 10009
+    warnings = [r for r in caplog.records if r.levelname == "WARNING" and "layout fallback cmd=" in r.getMessage()]
+    assert warnings == []
+
+
+def test_layout_warn_once_cap_evicts_single_entry(monkeypatch) -> None:
+    monkeypatch.setattr(_push_handlers, "_LAYOUT_WARN_KEYS", set())
+    for i in range(64):
+        _push_handlers._warn_once("cmd=19", 10000 + i, "unknown-length")
+    _push_handlers._warn_once("cmd=19", 10064, "unknown-length")
+    assert len(_push_handlers._LAYOUT_WARN_KEYS) == 64
+    retained = sum(1 for i in range(64) if ("cmd=19", 10000 + i, "unknown-length") in _push_handlers._LAYOUT_WARN_KEYS)
+    assert retained == 63
+    assert ("cmd=19", 10064, "unknown-length") in _push_handlers._LAYOUT_WARN_KEYS
+
+
+@pytest.mark.parametrize("body_kind", ["type0_single", "type0_multi", "type2"])
+def test_cmd10_6380_bodies_at_9999(body_kind) -> None:
+    client = MockClient()
+    client.transport.server_build = 9999
+    callback = MagicMock()
+    client.on_trade_transaction(callback)
+    handler = client.transport.on.call_args[0][1]
+    if body_kind == "type0_single":
+        body = _build_trade_update_6380_type0_body(executed=False)
+    elif body_kind == "type0_multi":
+        body = _build_trade_update_6380_type0_body(executed=True)
+    else:
+        body = _build_trade_update_6380_type2_body()
+    handler(CommandResult(command=CMD_TRADE_UPDATE_PUSH, code=0, body=body))
+    callback.assert_called_once()
+    data = callback.call_args[0][0]
+    if body_kind == "type0_single":
+        assert len(data["orders"]) == 1
+    elif body_kind == "type0_multi":
+        assert len(data["orders"]) == 2
+    else:
+        assert len(data["deals"]) == 1
+        assert len(data["positions"]) == 1
+        assert data["balance_info"]["balance"] == 9996.16
+
+
+def test_cmd10_type2_zero_positions_at_6381() -> None:
+    client = MockClient()
+    client.transport.server_build = 6381
+    callback = MagicMock()
+    client.on_trade_transaction(callback)
+    handler = client.transport.on.call_args[0][1]
+    full = _build_trade_update_6380_type2_body()
+    body = full[:368] + full[712:]
+    assert len(body) == 416
+    handler(CommandResult(command=CMD_TRADE_UPDATE_PUSH, code=0, body=body))
+    callback.assert_called_once()
+    data = callback.call_args[0][0]
+    assert data["positions"] == []
+    assert len(data["deals"]) == 1
+
+
+@pytest.mark.parametrize("case", ["type1_full_372", "type2_balance_only_52", "type2_counted_non_tiling_772"])
+def test_cmd10_legacy_rule3b_at_6381(case) -> None:
+    from pymt5.schemas import TRADE_UPDATE_BALANCE_SCHEMA
+
+    client = MockClient()
+    client.transport.server_build = 6381
+    callback = MagicMock()
+    client.on_trade_transaction(callback)
+    handler = client.transport.on.call_args[0][1]
+    balance_fields = []
+    for field in TRADE_UPDATE_BALANCE_SCHEMA:
+        entry = dict(field)
+        entry["propValue"] = 100.0
+        balance_fields.append(entry)
+    balance_data = SeriesCodec.serialize(balance_fields)
+    if case == "type1_full_372":
+        body = struct.pack("<I", 1) + struct.pack("<III", 7, 42, 3) + b"\x00" * 356
+    elif case == "type2_balance_only_52":
+        body = struct.pack("<I", 2) + balance_data
+    else:
+        body = (
+            struct.pack("<I", 2)
+            + balance_data
+            + struct.pack("<I", 2)
+            + b"\x00" * (2 * get_series_size(DEAL_SCHEMA))
+            + struct.pack("<I", 0)
+        )
+    handler(CommandResult(command=CMD_TRADE_UPDATE_PUSH, code=0, body=body))
+    callback.assert_called_once()
+    data = callback.call_args[0][0]
+    if case == "type1_full_372":
+        assert data["flag_mask"] == 7
+        assert "order" in data
+    elif case == "type2_balance_only_52":
+        assert data["deals"] == []
+        assert data["positions"] == []
+    else:
+        assert len(data["deals"]) == 2
+        assert data["positions"] == []
+
+
+def test_cmd10_legacy_partial_at_unknown_build_dropped(monkeypatch) -> None:
+    monkeypatch.setattr(_push_handlers, "_LAYOUT_WARN_KEYS", set())
+    client = MockClient()
+    client.transport.server_build = 6381
+    callback = MagicMock()
+    client.on_trade_transaction(callback)
+    handler = client.transport.on.call_args[0][1]
+    body = struct.pack("<I", 0) + struct.pack("<III", 7, 42, 3)
+    handler(CommandResult(command=CMD_TRADE_UPDATE_PUSH, code=0, body=body))
+    callback.assert_not_called()
+
+
+def test_cmd10_untileable_warns_once_per_build(caplog, monkeypatch) -> None:
+    monkeypatch.setattr(_push_handlers, "_LAYOUT_WARN_KEYS", set())
+    caplog.set_level("WARNING", logger="pymt5.client")
+    client = MockClient()
+    client.transport.server_build = 6381
+    callback = MagicMock()
+    client.on_trade_transaction(callback)
+    handler = client.transport.on.call_args[0][1]
+    body = struct.pack("<III", 9, 12345, 7) + b"\x00" * 50
+    handler(CommandResult(command=CMD_TRADE_UPDATE_PUSH, code=0, body=body))
+    handler(CommandResult(command=CMD_TRADE_UPDATE_PUSH, code=0, body=body))
+    warnings = [r for r in caplog.records if r.levelname == "WARNING" and "layout fallback cmd=" in r.getMessage()]
+    assert len(warnings) == 1
+    assert "layout fallback cmd=cmd=10 build=6381 reason=untileable" in warnings[0].getMessage()
+    callback.assert_not_called()
+    client.transport.server_build = 9999
+    handler(CommandResult(command=CMD_TRADE_UPDATE_PUSH, code=0, body=body))
+    warnings = [r for r in caplog.records if r.levelname == "WARNING" and "layout fallback cmd=" in r.getMessage()]
+    assert len(warnings) == 2
+    callback.assert_not_called()
+
+
+def test_cmd10_misaligned_type2_at_6381_one_warning_one_parse_error(caplog, monkeypatch) -> None:
+    monkeypatch.setattr(_push_handlers, "_LAYOUT_WARN_KEYS", set())
+    caplog.set_level("WARNING", logger="pymt5.client")
+    client = MockClient()
+    client.transport.server_build = 6381
+    callback = MagicMock()
+    client.on_trade_transaction(callback)
+    handler = client.transport.on.call_args[0][1]
+    body = _build_trade_update_6380_type2_body() + b"\x00"
+    assert len(body) == 761
+    handler(CommandResult(command=CMD_TRADE_UPDATE_PUSH, code=0, body=body))
+    callback.assert_not_called()
+    warnings = [r for r in caplog.records if r.levelname == "WARNING" and "layout fallback cmd=" in r.getMessage()]
+    assert len(warnings) == 1
+    assert "layout fallback cmd=cmd=10 build=6381 reason=untileable" in warnings[0].getMessage()
+    errors = [
+        r for r in caplog.records if r.levelname == "ERROR" and "trade transaction push parse error" in r.getMessage()
+    ]
+    assert len(errors) == 1
+
+
+@pytest.mark.parametrize("server_build", [6380, 0, 6381, 9999])
+def test_cmd10_6380_parser_called_once_at_unknown_builds(server_build) -> None:
+    client = MockClient()
+    client.transport.server_build = server_build
+    callback = MagicMock()
+    client.on_trade_transaction(callback)
+    handler = client.transport.on.call_args[0][1]
+    body = _build_trade_update_6380_type0_body(executed=True)
+    with patch.object(
+        _push_handlers,
+        "_parse_trade_transaction_6380",
+        wraps=_push_handlers._parse_trade_transaction_6380,
+    ) as mock_parse:
+        handler(CommandResult(command=CMD_TRADE_UPDATE_PUSH, code=0, body=body))
+    assert mock_parse.call_count == 1
+    callback.assert_called_once()
+    assert len(callback.call_args[0][0]["orders"]) == 2
 
 
 # ---------------------------------------------------------------------------
