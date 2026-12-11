@@ -10,6 +10,7 @@ from pymt5 import TRADE_ACTION_MARKET_DEAL, MT5WebClient
 from pymt5.constants import (
     CMD_TRADE_REQUEST,
     ORDER_TYPE_BUY,
+    ORDER_TYPE_BUY_LIMIT,
     ORDER_TYPE_SELL,
     TRADE_ACTION_DEAL,
     TRADE_ACTION_MODIFY,
@@ -391,3 +392,45 @@ async def test_order_check_market_action_validation_and_margin(action: int, volu
     else:
         client.order_calc_margin.assert_awaited_once_with(ORDER_TYPE_BUY, "EURUSD", volume, 1.1)
         assert result["margin"] == pytest.approx(50.0 + margin)
+
+
+async def test_buy_limit_default_payload_filling_at_96() -> None:
+    # Characterization (pre-Step 3): default filling is FOK(0) at offset 96,
+    # even with a populated _full_symbols record (flags=3).
+    client = make_client()
+    client._full_symbols["EURUSD"] = {"filling_mode": 3}
+    await client.buy_limit("EURUSD", 0.01, 1.1)
+    payload = payload_for(client)
+    assert struct.unpack_from("<I", payload, 4)[0] == TRADE_ACTION_PENDING
+    assert struct.unpack_from("<I", payload, 80)[0] == 5
+    assert struct.unpack_from("<I", payload, 92)[0] == ORDER_TYPE_BUY_LIMIT
+    assert struct.unpack_from("<I", payload, 96)[0] == 0
+
+
+async def test_cancel_pending_order_payload_complete_offsets() -> None:
+    # Characterization (pre-Step 4): cancel sends only the ticket; digits,
+    # trade_type, filling and volume are all zeroed trade_request defaults.
+    client = make_client()
+    await client.cancel_pending_order(1234)
+    payload = payload_for(client)
+    assert struct.unpack_from("<I", payload, 4)[0] == TRADE_ACTION_REMOVE
+    assert payload[8:72] == b"\0" * 64
+    assert struct.unpack_from("<Q", payload, 72)[0] == 0
+    assert struct.unpack_from("<I", payload, 80)[0] == 0
+    assert struct.unpack_from("<Q", payload, 84)[0] == 1234
+    assert struct.unpack_from("<I", payload, 92)[0] == 0
+    assert struct.unpack_from("<I", payload, 96)[0] == 0
+
+
+async def test_modify_pending_order_payload_complete_offsets() -> None:
+    # Characterization (pre-Step 4): modify sends no digits/trade_type/
+    # filling/volume (all zeroed trade_request defaults).
+    client = make_client()
+    await client.modify_pending_order("EURUSD", 1234, 1.1)
+    payload = payload_for(client)
+    assert struct.unpack_from("<I", payload, 4)[0] == TRADE_ACTION_MODIFY
+    assert struct.unpack_from("<Q", payload, 72)[0] == 0
+    assert struct.unpack_from("<I", payload, 80)[0] == 0
+    assert struct.unpack_from("<Q", payload, 84)[0] == 1234
+    assert struct.unpack_from("<I", payload, 92)[0] == 0
+    assert struct.unpack_from("<I", payload, 96)[0] == 0
