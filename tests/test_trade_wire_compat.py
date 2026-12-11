@@ -504,3 +504,32 @@ async def test_pending_payload_auto_6380_build_6090_reserve_248(make_build_clien
     assert struct.unpack_from("<I", payload, 92)[0] == ORDER_TYPE_BUY_LIMIT
     assert struct.unpack_from("<I", payload, 96)[0] == ORDER_FILLING_RETURN
     assert payload[152:164] == b"\0" * 12
+
+
+@pytest.mark.parametrize("method", ["buy_market", "sell_market", "close_position", "close_position_by"])
+async def test_market_helpers_payload_filling_fok_at_96(method: str) -> None:
+    client = make_client()
+    if method in ("buy_market", "sell_market"):
+        await getattr(client, method)("EURUSD", 0.01)
+    elif method == "close_position":
+        await client.close_position("EURUSD", 54321, 0.1, order_type=ORDER_TYPE_SELL)
+    else:
+        await client.close_position_by("EURUSD", 54321, 54322)
+    payload = payload_for(client)
+    assert struct.unpack_from("<I", payload, 96)[0] == ORDER_FILLING_FOK
+
+
+async def test_modify_position_sltp_payload_characterization_unchanged() -> None:
+    # Characterization: SLTP wire shape pinned unchanged (digits@80=0,
+    # trade_type@92=0, type_filling@96=0). The 2026-12-11 demo proved this
+    # helper changed sl/tp exactly on 6380, so do not "fix" it blindly.
+    client = make_client()
+    await client.modify_position_sltp("EURUSD", 54321, sl=1.0, tp=1.2)
+    payload = payload_for(client)
+    assert struct.unpack_from("<I", payload, 4)[0] == TRADE_ACTION_SLTP
+    assert struct.unpack_from("<I", payload, 80)[0] == 0
+    assert struct.unpack_from("<I", payload, 92)[0] == 0
+    assert struct.unpack_from("<I", payload, 96)[0] == 0
+    assert struct.unpack_from("<Q", payload, 216)[0] == 54321
+    assert struct.unpack_from("<d", payload, 128)[0] == pytest.approx(1.0)
+    assert struct.unpack_from("<d", payload, 136)[0] == pytest.approx(1.2)
