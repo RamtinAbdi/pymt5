@@ -5,6 +5,7 @@ from __future__ import annotations
 import enum
 import math
 import warnings
+from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from typing import Any
@@ -114,8 +115,12 @@ class OrderManager:
     """Track order lifecycle state in an in-memory registry.
 
     The manager can be fed data from trade results and push notifications to
-    keep tracked orders up to date. It does not populate position summaries;
-    use :meth:`MT5WebClient.get_positions` for authoritative positions.
+    keep tracked orders up to date. Events for untracked nonzero ids are
+    buffered in one global FIFO deque (``maxlen=256``) and replayed on
+    :meth:`track_order`; entries for ids that are never tracked expire only
+    by that FIFO bound (the oldest entry is evicted on overflow). It does
+    not populate position summaries; use
+    :meth:`MT5WebClient.get_positions` for authoritative positions.
     """
 
     def __init__(self) -> None:
@@ -123,6 +128,8 @@ class OrderManager:
         self._orders: dict[int, TrackedOrder] = {}
         self._positions: dict[str, PositionSummary] = {}
         self._state_change_callbacks: list[Callable[[TrackedOrder, OrderState], Any]] = []
+        self._event_buffer: deque[tuple[int, str, Mapping[str, Any]]] = deque(maxlen=256)
+        self._replaying: bool = False
 
     # -- Order tracking --
 
@@ -152,6 +159,24 @@ class OrderManager:
         )
         self._orders[order_id] = order
         logger.debug("tracking order %d %s vol=%.4f price=%.5f", order_id, symbol, volume, price)
+        if self._replaying:
+            return order
+        self._replaying = True
+        try:
+            for entry in list(self._event_buffer):
+                entry_id, kind, payload = entry
+                if entry_id != order_id:
+                    continue
+                try:
+                    self._event_buffer.remove(entry)
+                except ValueError:
+                    pass
+                if kind == "trade_result":
+                    self._apply_trade_result(order, payload)
+                else:
+                    self._apply_push(order, payload)
+        finally:
+            self._replaying = False
         return order
 
     def update_from_trade_result(self, trade_result: TradeResult | Mapping[str, Any]) -> TrackedOrder | None:
@@ -174,7 +199,11 @@ class OrderManager:
             return None
         order = self._orders.get(order_id)
         if order is None:
+            self._event_buffer.append((order_id, "trade_result", dict(result_data)))
             return None
+        return self._apply_trade_result(order, result_data)
+
+    def _apply_trade_result(self, order: TrackedOrder, result_data: Mapping[str, Any]) -> TrackedOrder:
         if order.state in _TERMINAL_STATES:
             return order
 
@@ -226,7 +255,13 @@ class OrderManager:
         if not order_id:
             return
         order = self._orders.get(order_id)
-        if order is None or order.state in _TERMINAL_STATES:
+        if order is None:
+            self._event_buffer.append((order_id, "push", dict(push_data)))
+            return
+        self._apply_push(order, push_data)
+
+    def _apply_push(self, order: TrackedOrder, push_data: Mapping[str, Any]) -> None:
+        if order.state in _TERMINAL_STATES:
             return
 
         old_state = order.state
@@ -322,4 +357,5 @@ class OrderManager:
         """Clear all tracked orders and positions."""
         self._orders.clear()
         self._positions.clear()
+        self._event_buffer.clear()
         logger.debug("order manager cleared")

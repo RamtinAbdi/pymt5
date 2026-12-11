@@ -620,6 +620,71 @@ class TestOrderManagerHardening:
         assert updated.raw["retcode"] == 0
         assert updated.raw["price"] == pytest.approx(1.105)
 
+    def test_push_before_track_replays_after_track_and_fires_callback(self) -> None:
+        mgr = OrderManager()
+        events: list[tuple[int, OrderState, OrderState]] = []
+        mgr.on_state_change(lambda o, old: events.append((o.order_id, old, o.state)))
+        mgr.update_from_push({"order": 555, "order_state": 3, "volume_current": 0.4})
+        assert mgr.get_order(555) is None
+        assert events == []
+        order = mgr.track_order(555, "EURUSD", ORDER_TYPE_BUY, 1.0, 1.1)
+        assert order.state == OrderState.PARTIALLY_FILLED
+        assert order.filled_volume == pytest.approx(0.6)
+        assert events == [(555, OrderState.PENDING, OrderState.PARTIALLY_FILLED)]
+
+    def test_trade_result_and_push_replay_in_global_arrival_order(self) -> None:
+        mgr = OrderManager()
+        events: list[tuple[int, OrderState, OrderState]] = []
+        mgr.on_state_change(lambda o, old: events.append((o.order_id, old, o.state)))
+        mgr.update_from_trade_result(
+            {"order": 600, "retcode": TRADE_RETCODE_DONE_PARTIAL, "volume": 0.3, "comment": "first"}
+        )
+        mgr.update_from_push({"order": 601, "order_state": 4})
+        mgr.update_from_push({"order": 600, "order_state": 3, "volume_current": 0.5, "comment": "second-push"})
+        mgr.update_from_trade_result(
+            {"order": 600, "retcode": TRADE_RETCODE_DONE, "price": 1.12, "comment": "third"}
+        )
+        order = mgr.track_order(600, "EURUSD", ORDER_TYPE_BUY, 1.0, 1.1)
+        assert events == [
+            (600, OrderState.PENDING, OrderState.PARTIALLY_FILLED),
+            (600, OrderState.PARTIALLY_FILLED, OrderState.FILLED),
+        ]
+        assert order.state == OrderState.FILLED
+        assert order.filled_volume == pytest.approx(1.0)
+        assert order.fill_price == pytest.approx(1.12)
+        assert order.comment == "third"
+        # The interleaved entry for 601 was retained for its own later track.
+        order601 = mgr.track_order(601, "EURUSD", ORDER_TYPE_BUY, 1.0, 1.1)
+        assert order601.state == OrderState.FILLED
+
+    def test_event_buffer_bound_evicts_oldest_across_kinds(self) -> None:
+        mgr = OrderManager()
+        mgr.update_from_push({"order": 700, "order_state": 3, "volume_current": 0.4})
+        for i in range(255):
+            mgr.update_from_trade_result({"order": 1000 + i, "retcode": TRADE_RETCODE_PLACED})
+        assert len(mgr._event_buffer) == 256
+        mgr.update_from_trade_result(
+            {"order": 701, "retcode": TRADE_RETCODE_DONE, "price": 1.12, "comment": "kept"}
+        )
+        assert len(mgr._event_buffer) == 256
+        evicted = mgr.track_order(700, "EURUSD", ORDER_TYPE_BUY, 1.0, 1.1)
+        assert evicted.state == OrderState.PENDING
+        assert evicted.filled_volume == pytest.approx(0.0)
+        kept = mgr.track_order(701, "EURUSD", ORDER_TYPE_BUY, 1.0, 1.1)
+        assert kept.state == OrderState.FILLED
+        assert kept.comment == "kept"
+
+    def test_clear_clears_event_buffer_and_prevents_replay(self) -> None:
+        mgr = OrderManager()
+        mgr.update_from_push({"order": 800, "order_state": 4})
+        mgr.track_order(801, "EURUSD", ORDER_TYPE_BUY, 1.0, 1.1)
+        mgr.clear()
+        assert mgr.get_order(801) is None
+        assert len(mgr._event_buffer) == 0
+        order = mgr.track_order(800, "EURUSD", ORDER_TYPE_BUY, 1.0, 1.1)
+        assert order.state == OrderState.PENDING
+        assert order.filled_volume == pytest.approx(0.0)
+
 
 # =====================================================================
 # 28.8 (S4-09): Short body / truncation guards in _trading.py
