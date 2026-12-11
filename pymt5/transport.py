@@ -70,6 +70,13 @@ _UNSOLICITED_PUSH_COMMANDS = frozenset(
         CMD_BOOK_PUSH,
     }
 )
+# Urgent lane: queued cmd=10/cmd=19 frames jump ALL queued normal-lane
+# work (cmd=8 ticks, cmd=23 book, cmd=13/14/15 pushes, and listener-bearing
+# query responses such as cmd=4/cmd=17). An in-flight callback is never
+# preempted. The urgent lane is unbounded (entries are small, one per
+# dispatched frame) -- a documented trade-off.
+_URGENT_LISTENER_COMMANDS = frozenset({CMD_TRADE_RESULT_PUSH, CMD_TRADE_UPDATE_PUSH})
+_MAX_NORMAL_LISTENER_QUEUE = 1024
 _PREDICATE_EXCEPTION_FATAL = frozenset({CMD_TRADE_REQUEST})
 _POSITION_RECORD_SIZE = get_series_size(POSITION_SCHEMA)
 _ORDER_RECORD_SIZE = get_series_size(ORDER_SCHEMA)
@@ -280,6 +287,7 @@ class MT5WebSocketTransport:
         self._pending_predicates: dict[asyncio.Future[CommandResult], Callable[[CommandResult], bool]] = {}
         self._listeners: dict[int, set[Callable[[CommandResult], Awaitable[None] | None]]] = defaultdict(set)
         self._listener_queue: deque[_ListenerWorkItem] = deque()
+        self._urgent_listener_queue: deque[_ListenerWorkItem] = deque()
         self._listener_task: asyncio.Task[None] | None = None
         self._listener_generation: int | None = None
         self._on_disconnect: Callable[[], None] | None = None
@@ -303,6 +311,9 @@ class MT5WebSocketTransport:
             logger.warning("metrics %s failed: %s", method_name, type(exc).__name__)
 
     def _detach_listeners(self) -> asyncio.Task[None] | None:
+        while self._urgent_listener_queue:
+            pending_awaitable, *_ = self._urgent_listener_queue.popleft()
+            _close_unawaited(pending_awaitable)
         while self._listener_queue:
             pending_awaitable, *_ = self._listener_queue.popleft()
             _close_unawaited(pending_awaitable)
@@ -516,11 +527,16 @@ class MT5WebSocketTransport:
 
         Listeners run after any pending command future has been resolved. Both
         synchronous and asynchronous callbacks are accepted; asynchronous
-        callbacks are executed sequentially in a per-connection background
-        dispatcher so they do not block the receive loop. Registering the same
-        callback more than once has no additional effect. Callback exceptions are
-        logged and forwarded to configured callback-error handlers without
-        stopping other listeners.
+        callbacks are executed sequentially per lane in a per-connection
+        background dispatcher so they do not block the receive loop, with one
+        exception: queued urgent-lane frames (cmd=10/cmd=19) jump all queued
+        normal-lane work (cmd=8 ticks, cmd=23 book, cmd=13/14/15 pushes, and
+        listener-bearing query responses such as cmd=4/cmd=17). An in-flight
+        callback is never preempted -- the urgent lane only reorders work
+        that is still queued. Registering the same callback more than once
+        has no additional effect. Callback exceptions are logged and
+        forwarded to configured callback-error handlers without stopping
+        other listeners. Within each lane, dispatch order is FIFO.
 
         Args:
             command: Numeric MT5 command identifier to observe.
@@ -1051,7 +1067,34 @@ class MT5WebSocketTransport:
         source_ws: ClientConnection | None,
         source_generation: int | None,
     ) -> None:
-        self._listener_queue.append((awaitable, callback, result, remaining, source_ws, source_generation))
+        if result.command in _URGENT_LISTENER_COMMANDS:
+            self._urgent_listener_queue.append((awaitable, callback, result, remaining, source_ws, source_generation))
+        else:
+            self._listener_queue.append((awaitable, callback, result, remaining, source_ws, source_generation))
+            # Safety valve against unbounded normal-lane growth -- NOT
+            # lossless coalescing: dropping a queued cmd=8 frame LOSES that
+            # frame for the per-symbol HISTORY deques in _push_handlers
+            # (read by copy_ticks_* via _get_tick_history; plan 007 depends
+            # on cached cmd=8 history). Latest-per-symbol caching only makes
+            # symbol_info_tick's view safe. Non-tick entries are NEVER
+            # dropped; if no tick item is present, stop and leave the queue
+            # over cap (no absolute bound is claimed for non-tick floods).
+            while len(self._listener_queue) > _MAX_NORMAL_LISTENER_QUEUE:
+                queue = self._listener_queue
+                drop_idx = None
+                # Scan from newest (right end) toward oldest (left end), keeping
+                # the LAST match: the final drop_idx is the OLDEST queued
+                # CMD_TICK_PUSH item (item[2].command == CMD_TICK_PUSH,
+                # constants.py:27). Do NOT break on the first (newest) match.
+                for idx in range(len(queue) - 1, -1, -1):
+                    if queue[idx][2].command == CMD_TICK_PUSH:
+                        drop_idx = idx
+                if drop_idx is None:
+                    break
+                item = queue[drop_idx]
+                del queue[drop_idx]  # pinned: del queue[idx], scanning from newest
+                _close_unawaited(item[0])
+                logger.debug("dropping queued tick frame over normal-lane cap")
         if self._listener_task is None or self._listener_task.done():
             self._listener_generation = source_generation
             self._listener_task = asyncio.create_task(self._run_listener_queue())
@@ -1060,8 +1103,15 @@ class MT5WebSocketTransport:
     async def _run_listener_queue(self) -> None:
         current_task = asyncio.current_task()
         try:
-            while self._listener_queue:
-                awaitable, callback, result, remaining, source_ws, source_generation = self._listener_queue.popleft()
+            while self._urgent_listener_queue or self._listener_queue:
+                if self._urgent_listener_queue:
+                    awaitable, callback, result, remaining, source_ws, source_generation = (
+                        self._urgent_listener_queue.popleft()
+                    )
+                else:
+                    awaitable, callback, result, remaining, source_ws, source_generation = (
+                        self._listener_queue.popleft()
+                    )
                 if awaitable is not None and callback is not None:
                     if not self._source_is_current(source_ws, source_generation):
                         _close_unawaited(awaitable)
@@ -1087,6 +1137,9 @@ class MT5WebSocketTransport:
                     ):
                         break
         finally:
+            while self._urgent_listener_queue:
+                pending_awaitable, *_ = self._urgent_listener_queue.popleft()
+                _close_unawaited(pending_awaitable)
             while self._listener_queue:
                 pending_awaitable, *_ = self._listener_queue.popleft()
                 _close_unawaited(pending_awaitable)

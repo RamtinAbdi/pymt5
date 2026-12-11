@@ -1231,4 +1231,271 @@ async def test_urgent_lane_jumps_queued_normal_frames() -> None:
     release.set()
     await listener_task
 
-    assert recorded == [b"blocker", b"t2", b"t3", b"u1"]
+    # Blocker was in flight (not preempted); u1 jumped queued t2/t3.
+    assert recorded == [b"blocker", b"u1", b"t2", b"t3"]
+
+
+async def test_listener_fifo_within_lane() -> None:
+    transport = MT5WebSocketTransport("ws://offline.invalid", timeout=1.0)
+    transport.ws = _QueueWebSocket()
+    transport.is_ready = True
+    recorded: list[bytes] = []
+    started = asyncio.Event()
+    release = asyncio.Event()
+    started2 = asyncio.Event()
+    release2 = asyncio.Event()
+
+    async def tick_cb(res: CommandResult) -> None:
+        recorded.append(res.body)
+        if res.body == b"blocker":
+            started.set()
+            await release.wait()
+        elif res.body == b"blocker2":
+            started2.set()
+            await release2.wait()
+
+    async def urgent_cb(res: CommandResult) -> None:
+        recorded.append(res.body)
+
+    transport.on(CMD_TICK_PUSH, tick_cb)
+    transport.on(CMD_TRADE_RESULT_PUSH, urgent_cb)
+
+    # Phase 1: FIFO within each lane, urgents as a block ahead of normals.
+    await transport._dispatch(ResponseFrame(CMD_TICK_PUSH, 0, b"blocker"))
+    await asyncio.wait_for(started.wait(), timeout=1.0)
+    await transport._dispatch(ResponseFrame(CMD_TICK_PUSH, 0, b"t2"))
+    await transport._dispatch(ResponseFrame(CMD_TICK_PUSH, 0, b"t3"))
+    await transport._dispatch(ResponseFrame(CMD_TRADE_RESULT_PUSH, 0, b"u1"))
+    await transport._dispatch(ResponseFrame(CMD_TRADE_RESULT_PUSH, 0, b"u2"))
+    listener_task = transport._listener_task
+    assert listener_task is not None
+    release.set()
+    await listener_task
+    assert recorded == [b"blocker", b"u1", b"u2", b"t2", b"t3"]
+
+    # Phase 2: urgent-only tail behind a gated blocker (no normal frames
+    # queued). This fails if the drain loop is `while self._listener_queue:`
+    # only -- u3 would be closed unawaited by the finally drain instead of
+    # running. The pinned loop is
+    # `while self._urgent_listener_queue or self._listener_queue:`.
+    await transport._dispatch(ResponseFrame(CMD_TICK_PUSH, 0, b"blocker2"))
+    await asyncio.wait_for(started2.wait(), timeout=1.0)
+    listener_task2 = transport._listener_task
+    assert listener_task2 is not None
+    await transport._dispatch(ResponseFrame(CMD_TRADE_RESULT_PUSH, 0, b"u3"))
+    release2.set()
+    await listener_task2
+    assert recorded == [b"blocker", b"u1", b"u2", b"t2", b"t3", b"blocker2", b"u3"]
+
+
+async def test_urgent_stale_generation_dropped() -> None:
+    transport = MT5WebSocketTransport("ws://offline.invalid", timeout=0.5)
+    ws = _QueueWebSocket()
+    transport.ws = ws
+    transport.is_ready = True
+    generation = transport._generation
+    recorded: list[bytes] = []
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def tick_cb(res: CommandResult) -> None:
+        recorded.append(res.body)
+        if res.body == b"blocker":
+            started.set()
+            await release.wait()
+
+    async def urgent_cb(res: CommandResult) -> None:
+        recorded.append(res.body)
+
+    transport.on(CMD_TICK_PUSH, tick_cb)
+    transport.on(CMD_TRADE_RESULT_PUSH, urgent_cb)
+
+    await transport._dispatch(ResponseFrame(CMD_TICK_PUSH, 0, b"blocker"), source_ws=ws, source_generation=generation)
+    await asyncio.wait_for(started.wait(), timeout=1.0)
+    assert transport._listener_task is not None
+    listener_task = transport._listener_task
+
+    stale_coro = urgent_cb(ResponseFrame(CMD_TRADE_RESULT_PUSH, 0, b"u-stale"))
+    transport._urgent_listener_queue.append(
+        (
+            stale_coro,
+            urgent_cb,
+            CommandResult(CMD_TRADE_RESULT_PUSH, 0, b"u-stale"),
+            (),
+            ws,
+            generation + 1,
+        )
+    )
+    release.set()
+    await listener_task
+
+    assert recorded == [b"blocker"]
+    assert stale_coro.cr_frame is None
+
+
+async def test_normal_lane_cap_drops_oldest_tick_only() -> None:
+    transport = MT5WebSocketTransport("ws://offline.invalid", timeout=1.0)
+    transport.ws = _QueueWebSocket()
+    transport.is_ready = True
+    recorded: list[bytes] = []
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def tick_cb(res: CommandResult) -> None:
+        recorded.append(res.body)
+        if res.body == b"blocker":
+            started.set()
+            await release.wait()
+
+    async def positions_cb(res: CommandResult) -> None:
+        recorded.append(res.body)
+
+    transport.on(CMD_TICK_PUSH, tick_cb)
+    transport.on(CMD_GET_POSITIONS_ORDERS, positions_cb)
+
+    await transport._dispatch(ResponseFrame(CMD_TICK_PUSH, 0, b"blocker"))
+    await asyncio.wait_for(started.wait(), timeout=1.0)
+
+    survivors: list[bytes] = []
+    for i in range(2, 1024):
+        survivors.append(b"t%04d" % i)
+        if i == 9:
+            survivors.append(b"n1-after-t0009")
+        if i == 19:
+            survivors.append(b"n2-after-t0019")
+
+    # Exactly 1026 queued normal-lane frames: 1024 ticks t0000..t1023 with
+    # the two cmd=4 frames interleaved after t0009 and t0019.
+    for i in range(1024):
+        await transport._dispatch(ResponseFrame(CMD_TICK_PUSH, 0, b"t%04d" % i))
+        if i == 9:
+            await transport._dispatch(ResponseFrame(CMD_GET_POSITIONS_ORDERS, 0, b"n1-after-t0009"))
+        if i == 19:
+            await transport._dispatch(ResponseFrame(CMD_GET_POSITIONS_ORDERS, 0, b"n2-after-t0019"))
+
+    # Assert BEFORE releasing: after release the drain empties the lane.
+    assert len(transport._listener_queue) == 1024
+    queued_bodies = [item[2].body for item in transport._listener_queue]
+    assert queued_bodies == survivors
+    assert b"t0000" not in queued_bodies
+    assert b"t0001" not in queued_bodies
+
+    listener_task = transport._listener_task
+    assert listener_task is not None
+    release.set()
+    await listener_task
+    assert recorded == [b"blocker"] + survivors
+
+
+async def test_cancel_and_close_drain_both_listener_lanes() -> None:
+    # Phase 1: direct cancellation of the listener task drains both lanes.
+    transport = MT5WebSocketTransport("ws://offline.invalid", timeout=1.0)
+    transport.ws = _QueueWebSocket()
+    transport.is_ready = True
+    started = asyncio.Event()
+    release = asyncio.Event()
+    queued_ran: list[bytes] = []
+
+    async def tick_cb(res: CommandResult) -> None:
+        if res.body == b"blocker":
+            started.set()
+            await release.wait()
+        else:
+            queued_ran.append(res.body)
+
+    async def urgent_cb(res: CommandResult) -> None:
+        queued_ran.append(res.body)
+
+    transport.on(CMD_TICK_PUSH, tick_cb)
+    transport.on(CMD_TRADE_RESULT_PUSH, urgent_cb)
+    await transport._dispatch(ResponseFrame(CMD_TICK_PUSH, 0, b"blocker"))
+    await asyncio.wait_for(started.wait(), timeout=1.0)
+    await transport._dispatch(ResponseFrame(CMD_TICK_PUSH, 0, b"t2"))
+    await transport._dispatch(ResponseFrame(CMD_TRADE_RESULT_PUSH, 0, b"u1"))
+    assert len(transport._listener_queue) == 1
+    assert len(transport._urgent_listener_queue) == 1
+    listener_task = transport._listener_task
+    assert listener_task is not None
+    listener_task.cancel()
+    await asyncio.gather(listener_task, return_exceptions=True)
+    assert not transport._listener_queue
+    assert not transport._urgent_listener_queue
+    assert queued_ran == []
+
+    # Phase 2: close() (via _detach_listeners) drains both lanes.
+    transport2 = MT5WebSocketTransport("ws://offline.invalid", timeout=0.5)
+    transport2.ws = _QueueWebSocket()
+    transport2.is_ready = True
+    started2 = asyncio.Event()
+    release2 = asyncio.Event()
+    queued_ran2: list[bytes] = []
+
+    async def tick_cb2(res: CommandResult) -> None:
+        if res.body == b"blocker":
+            started2.set()
+            await release2.wait()
+        else:
+            queued_ran2.append(res.body)
+
+    async def urgent_cb2(res: CommandResult) -> None:
+        queued_ran2.append(res.body)
+
+    transport2.on(CMD_TICK_PUSH, tick_cb2)
+    transport2.on(CMD_TRADE_RESULT_PUSH, urgent_cb2)
+    await transport2._dispatch(ResponseFrame(CMD_TICK_PUSH, 0, b"blocker"))
+    await asyncio.wait_for(started2.wait(), timeout=1.0)
+    await transport2._dispatch(ResponseFrame(CMD_TICK_PUSH, 0, b"t2"))
+    await transport2._dispatch(ResponseFrame(CMD_TRADE_RESULT_PUSH, 0, b"u1"))
+    assert len(transport2._listener_queue) == 1
+    assert len(transport2._urgent_listener_queue) == 1
+
+    await asyncio.wait_for(transport2.close(), timeout=1.0)
+    assert transport2.state is TransportState.DISCONNECTED
+    assert not transport2._listener_queue
+    assert not transport2._urgent_listener_queue
+    assert queued_ran2 == []
+
+
+async def test_listener_exception_isolation_across_lanes() -> None:
+    transport = MT5WebSocketTransport("ws://offline.invalid", timeout=1.0)
+    transport.ws = _QueueWebSocket()
+    transport.is_ready = True
+    recorded: list[bytes] = []
+    errors: list[tuple[Exception, object]] = []
+    started = asyncio.Event()
+    release = asyncio.Event()
+    transport._callback_error_handlers.append(lambda exc, cb: errors.append((exc, cb)))
+
+    async def tick_cb(res: CommandResult) -> None:
+        recorded.append(res.body)
+        if res.body == b"blocker":
+            started.set()
+            await release.wait()
+        elif res.body == b"t-boom":
+            raise RuntimeError("tick boom")
+
+    async def urgent_cb(res: CommandResult) -> None:
+        recorded.append(res.body)
+        if res.body == b"u-boom":
+            raise ValueError("urgent boom")
+
+    transport.on(CMD_TICK_PUSH, tick_cb)
+    transport.on(CMD_TRADE_RESULT_PUSH, urgent_cb)
+
+    await transport._dispatch(ResponseFrame(CMD_TICK_PUSH, 0, b"blocker"))
+    await asyncio.wait_for(started.wait(), timeout=1.0)
+    await transport._dispatch(ResponseFrame(CMD_TRADE_RESULT_PUSH, 0, b"u-boom"))
+    await transport._dispatch(ResponseFrame(CMD_TICK_PUSH, 0, b"t-boom"))
+    await transport._dispatch(ResponseFrame(CMD_TRADE_RESULT_PUSH, 0, b"u-after"))
+    await transport._dispatch(ResponseFrame(CMD_TICK_PUSH, 0, b"t-after"))
+    listener_task = transport._listener_task
+    assert listener_task is not None
+    release.set()
+    await listener_task
+
+    assert recorded == [b"blocker", b"u-boom", b"u-after", b"t-boom", b"t-after"]
+    assert len(errors) == 2
+    assert isinstance(errors[0][0], ValueError)
+    assert errors[0][1] is urgent_cb
+    assert isinstance(errors[1][0], RuntimeError)
+    assert errors[1][1] is tick_cb
