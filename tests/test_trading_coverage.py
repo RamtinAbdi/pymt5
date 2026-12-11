@@ -58,7 +58,7 @@ from pymt5.constants import (
     TRADE_RETCODE_REJECT,
     TRADE_RETCODE_TRADE_DISABLED,
 )
-from pymt5.exceptions import ValidationError
+from pymt5.exceptions import ProtocolError, ValidationError
 from pymt5.protocol import get_series_size
 from pymt5.schemas import (
     DEAL_FIELD_NAMES,
@@ -157,6 +157,12 @@ def _build_order_body(orders: list[dict]) -> bytes:
                 offset += 4
         body += bytes(record_bytes)
     return body
+
+
+def _build_cmd4_body(pos_body: bytes, order_body: bytes) -> bytes:
+    """Combine cmd=4 segments plus the live 12-byte-per-position trailer."""
+    pos_count = struct.unpack_from("<I", pos_body, 0)[0]
+    return pos_body + order_body + b"\x00" * (12 * pos_count)
 
 
 def _build_deal_body(deals: list[dict]) -> bytes:
@@ -309,7 +315,7 @@ async def test_get_positions_and_orders_basic():
             }
         ]
     )
-    combined_body = pos_body + order_body
+    combined_body = _build_cmd4_body(pos_body, order_body)
     client.transport.send_command = AsyncMock(
         return_value=CommandResult(command=CMD_GET_POSITIONS_ORDERS, code=0, body=combined_body)
     )
@@ -332,6 +338,58 @@ async def test_get_positions_and_orders_empty():
     result = await client.get_positions_and_orders()
     assert result["positions"] == []
     assert result["orders"] == []
+
+
+async def test_get_positions_and_orders_per_position_trailer_shapes():
+    """Live cmd=4 trailer is 12 zero bytes per position (0 when none)."""
+    cases = [
+        ([{"position_id": 1}], [], 12),
+        ([{"position_id": 1}], [{"trade_order": 7}], 12),
+        ([{"position_id": 1}, {"position_id": 2}], [], 24),
+        ([], [{"trade_order": 8}], 0),
+    ]
+    for positions, orders, trailer_len in cases:
+        client = _make_client()
+        combined = _build_position_body(positions) + _build_order_body(orders) + b"\x00" * trailer_len
+        client.transport.send_command = AsyncMock(
+            return_value=CommandResult(command=CMD_GET_POSITIONS_ORDERS, code=0, body=combined)
+        )
+        result = await client.get_positions_and_orders()
+        assert len(result["positions"]) == len(positions)
+        assert len(result["orders"]) == len(orders)
+
+
+async def test_get_positions_and_orders_wrong_trailer_raises():
+    """A trailer other than 12*pos_count bytes is a ProtocolError."""
+    for trailer_len in (11, 13):
+        client = _make_client()
+        combined = _build_position_body([{"position_id": 1}]) + _build_order_body([]) + b"\x00" * trailer_len
+        client.transport.send_command = AsyncMock(
+            return_value=CommandResult(command=CMD_GET_POSITIONS_ORDERS, code=0, body=combined)
+        )
+        with pytest.raises(ProtocolError, match="expected_length"):
+            await client.get_positions_and_orders()
+
+
+async def test_get_positions_and_orders_truncated_orders_record_raises():
+    """A truncated orders record (or missing orders header) is a ProtocolError."""
+    client = _make_client()
+    truncated_orders = struct.pack("<I", 1) + b"\x00" * 10
+    combined = _build_position_body([{"position_id": 1}]) + truncated_orders + b"\x00" * 12
+    client.transport.send_command = AsyncMock(
+        return_value=CommandResult(command=CMD_GET_POSITIONS_ORDERS, code=0, body=combined)
+    )
+    with pytest.raises(ProtocolError):
+        await client.get_positions_and_orders()
+
+    client = _make_client()
+    client.transport.send_command = AsyncMock(
+        return_value=CommandResult(
+            command=CMD_GET_POSITIONS_ORDERS, code=0, body=_build_position_body([{"position_id": 1}])
+        )
+    )
+    with pytest.raises(ProtocolError, match="truncated orders segment"):
+        await client.get_positions_and_orders()
 
 
 # =====================================================================
@@ -401,7 +459,7 @@ async def test_get_orders():
     client = _make_client()
     pos_body = _build_position_body([])
     order_body = _build_order_body([{"trade_order": 555, "trade_symbol": "USDJPY"}])
-    combined = pos_body + order_body
+    combined = _build_cmd4_body(pos_body, order_body)
     client.transport.send_command = AsyncMock(
         return_value=CommandResult(command=CMD_GET_POSITIONS_ORDERS, code=0, body=combined)
     )
@@ -453,7 +511,7 @@ async def test_positions_total():
         ]
     )
     order_body = _build_order_body([])
-    combined = pos_body + order_body
+    combined = _build_cmd4_body(pos_body, order_body)
     client.transport.send_command = AsyncMock(
         return_value=CommandResult(command=CMD_GET_POSITIONS_ORDERS, code=0, body=combined)
     )
@@ -476,7 +534,7 @@ async def test_positions_get_by_symbol():
         ]
     )
     order_body = _build_order_body([])
-    combined = pos_body + order_body
+    combined = _build_cmd4_body(pos_body, order_body)
     client.transport.send_command = AsyncMock(
         return_value=CommandResult(command=CMD_GET_POSITIONS_ORDERS, code=0, body=combined)
     )
@@ -496,7 +554,7 @@ async def test_positions_get_by_group():
         ]
     )
     order_body = _build_order_body([])
-    combined = pos_body + order_body
+    combined = _build_cmd4_body(pos_body, order_body)
     client.transport.send_command = AsyncMock(
         return_value=CommandResult(command=CMD_GET_POSITIONS_ORDERS, code=0, body=combined)
     )
@@ -514,7 +572,7 @@ async def test_positions_get_by_ticket():
         ]
     )
     order_body = _build_order_body([])
-    combined = pos_body + order_body
+    combined = _build_cmd4_body(pos_body, order_body)
     client.transport.send_command = AsyncMock(
         return_value=CommandResult(command=CMD_GET_POSITIONS_ORDERS, code=0, body=combined)
     )
@@ -533,7 +591,7 @@ async def test_positions_get_no_filter():
         ]
     )
     order_body = _build_order_body([])
-    combined = pos_body + order_body
+    combined = _build_cmd4_body(pos_body, order_body)
     client.transport.send_command = AsyncMock(
         return_value=CommandResult(command=CMD_GET_POSITIONS_ORDERS, code=0, body=combined)
     )
@@ -555,7 +613,7 @@ async def test_orders_total():
             {"trade_order": 1, "trade_symbol": "EURUSD"},
         ]
     )
-    combined = pos_body + order_body
+    combined = _build_cmd4_body(pos_body, order_body)
     client.transport.send_command = AsyncMock(
         return_value=CommandResult(command=CMD_GET_POSITIONS_ORDERS, code=0, body=combined)
     )
@@ -578,7 +636,7 @@ async def test_orders_get_by_symbol():
             {"trade_order": 2, "trade_symbol": "GBPUSD"},
         ]
     )
-    combined = pos_body + order_body
+    combined = _build_cmd4_body(pos_body, order_body)
     client.transport.send_command = AsyncMock(
         return_value=CommandResult(command=CMD_GET_POSITIONS_ORDERS, code=0, body=combined)
     )
@@ -598,7 +656,7 @@ async def test_orders_get_by_group():
             {"trade_order": 3, "trade_symbol": "GBPUSD"},
         ]
     )
-    combined = pos_body + order_body
+    combined = _build_cmd4_body(pos_body, order_body)
     client.transport.send_command = AsyncMock(
         return_value=CommandResult(command=CMD_GET_POSITIONS_ORDERS, code=0, body=combined)
     )
@@ -616,7 +674,7 @@ async def test_orders_get_by_ticket():
             {"trade_order": 5002, "trade_symbol": "GBPUSD"},
         ]
     )
-    combined = pos_body + order_body
+    combined = _build_cmd4_body(pos_body, order_body)
     client.transport.send_command = AsyncMock(
         return_value=CommandResult(command=CMD_GET_POSITIONS_ORDERS, code=0, body=combined)
     )
@@ -635,7 +693,7 @@ async def test_orders_get_no_filter():
             {"trade_order": 2, "trade_symbol": "GBPUSD"},
         ]
     )
-    combined = pos_body + order_body
+    combined = _build_cmd4_body(pos_body, order_body)
     client.transport.send_command = AsyncMock(
         return_value=CommandResult(command=CMD_GET_POSITIONS_ORDERS, code=0, body=combined)
     )
@@ -1991,7 +2049,7 @@ async def test_close_position_with_explicit_order_type():
         ]
     )
     order_body = _build_order_body([])
-    positions_response = pos_body + order_body
+    positions_response = _build_cmd4_body(pos_body, order_body)
     resp_body = _build_trade_response_body(retcode=TRADE_RETCODE_DONE)
     client.transport.send_command = AsyncMock(
         side_effect=[
@@ -2023,7 +2081,7 @@ async def test_close_position_auto_detect_direction_buy():
         ]
     )
     order_body = _build_order_body([])
-    positions_response = pos_body + order_body
+    positions_response = _build_cmd4_body(pos_body, order_body)
 
     # First call: get_positions_and_orders (for _detect_close_direction)
     # Second call: trade_request
@@ -2052,7 +2110,7 @@ async def test_close_position_auto_detect_direction_sell():
         ]
     )
     order_body = _build_order_body([])
-    positions_response = pos_body + order_body
+    positions_response = _build_cmd4_body(pos_body, order_body)
 
     resp_body = _build_trade_response_body(retcode=TRADE_RETCODE_DONE)
     client.transport.send_command = AsyncMock(
@@ -2133,7 +2191,7 @@ async def test_close_position_characterization_auto_partial_close_sends():
         ]
     )
     order_body = _build_order_body([])
-    positions_response = pos_body + order_body
+    positions_response = _build_cmd4_body(pos_body, order_body)
     resp_body = _build_trade_response_body(retcode=TRADE_RETCODE_DONE)
     client.transport.send_command = AsyncMock(
         side_effect=[
@@ -2175,7 +2233,7 @@ async def test_close_position_order_type_volume_matrix(mode, order_type, case, t
         ]
     )
     order_body = _build_order_body([])
-    positions_response = pos_body + order_body
+    positions_response = _build_cmd4_body(pos_body, order_body)
     resp_body = _build_trade_response_body(retcode=TRADE_RETCODE_DONE)
     client.transport.send_command = AsyncMock(
         side_effect=[
@@ -2221,7 +2279,7 @@ async def test_detect_close_direction_sell_position():
         ]
     )
     order_body = _build_order_body([])
-    combined = pos_body + order_body
+    combined = _build_cmd4_body(pos_body, order_body)
     client.transport.send_command = AsyncMock(
         return_value=CommandResult(command=CMD_GET_POSITIONS_ORDERS, code=0, body=combined)
     )
@@ -2242,7 +2300,7 @@ async def test_detect_close_direction_buy_position():
         ]
     )
     order_body = _build_order_body([])
-    combined = pos_body + order_body
+    combined = _build_cmd4_body(pos_body, order_body)
     client.transport.send_command = AsyncMock(
         return_value=CommandResult(command=CMD_GET_POSITIONS_ORDERS, code=0, body=combined)
     )
@@ -2263,7 +2321,7 @@ async def test_detect_close_direction_not_found():
         ]
     )
     order_body = _build_order_body([])
-    combined = pos_body + order_body
+    combined = _build_cmd4_body(pos_body, order_body)
     client.transport.send_command = AsyncMock(
         return_value=CommandResult(command=CMD_GET_POSITIONS_ORDERS, code=0, body=combined)
     )
@@ -2744,7 +2802,7 @@ async def test_close_position_with_digits():
         ]
     )
     order_body = _build_order_body([])
-    positions_response = pos_body + order_body
+    positions_response = _build_cmd4_body(pos_body, order_body)
     resp_body = _build_trade_response_body(retcode=TRADE_RETCODE_DONE)
     client.transport.send_command = AsyncMock(
         side_effect=[

@@ -124,8 +124,11 @@ def _build_order_body(count: int = 1) -> bytes:
 
 
 def _build_positions_and_orders(pos_count: int = 1, order_count: int = 1) -> bytes:
-    """Build a combined positions+orders body as sent by cmd=4 pushes."""
-    return _build_position_body(pos_count) + _build_order_body(order_count)
+    """Build a combined positions+orders body as sent by cmd=4 pushes.
+
+    Includes the live trailer of 12 zero bytes per position.
+    """
+    return _build_position_body(pos_count) + _build_order_body(order_count) + b"\x00" * (12 * pos_count)
 
 
 def _build_book_body(
@@ -824,6 +827,36 @@ class TestOnOrderUpdate:
         handler(result)
 
         # Body is too short for struct.unpack_from("<I", body, 0) => struct.error
+        callback.assert_not_called()
+
+    def test_per_position_trailer_returns_orders(self) -> None:
+        client = MockClient()
+        callback = MagicMock()
+
+        client.on_order_update(callback)
+        handler = client.transport.on.call_args[0][1]
+
+        # Live cmd=4 shape: pos=1 with a 12-byte trailer after the orders segment.
+        body = _build_position_body(count=1) + _build_order_body(count=1) + b"\x00" * 12
+        result = CommandResult(command=CMD_GET_POSITIONS_ORDERS, code=0, body=body)
+        handler(result)
+
+        callback.assert_called_once()
+        orders = callback.call_args[0][0]
+        assert len(orders) == 1
+
+    def test_wrong_trailer_drops_without_callback(self) -> None:
+        client = MockClient()
+        callback = MagicMock()
+
+        client.on_order_update(callback)
+        handler = client.transport.on.call_args[0][1]
+
+        # 11-byte trailer with pos=1: ProtocolError is caught and the frame drops.
+        body = _build_position_body(count=1) + _build_order_body(count=1) + b"\x00" * 11
+        result = CommandResult(command=CMD_GET_POSITIONS_ORDERS, code=0, body=body)
+        handler(result)
+
         callback.assert_not_called()
 
 

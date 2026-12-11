@@ -213,7 +213,8 @@ class _TradingMixin:
 
         Raises:
             ProtocolError: On truncated bodies whose positions segment does
-                not fit in the response body.
+                not fit in the response body, or whose orders segment plus
+                the 12-byte-per-position trailer does not exactly tile it.
 
         """
         result = await self.transport.send_command(CMD_GET_POSITIONS_ORDERS)
@@ -230,7 +231,23 @@ class _TradingMixin:
             body, POSITION_SCHEMA, POSITION_FIELD_NAMES, segment_end=4 + pos_count * pos_size
         )
         order_offset = 4 + len(positions) * pos_size
-        orders = _parse_counted_records(body[order_offset:], ORDER_SCHEMA, ORDER_FIELD_NAMES)
+        if len(body) < order_offset + 4:
+            raise ProtocolError(
+                f"truncated orders segment: expected_at_least={order_offset + 4} body_length={len(body)}"
+            )
+        ord_count = struct.unpack_from("<I", body, order_offset)[0]
+        ord_size = get_series_size(ORDER_SCHEMA)
+        expected_end = order_offset + 4 + ord_count * ord_size
+        expected_length = expected_end + 12 * pos_count
+        if len(body) != expected_length:
+            kind = "truncated" if len(body) < expected_length else "trailing mismatch"
+            raise ProtocolError(
+                f"cmd=4 {kind}: expected_length={expected_length} body_length={len(body)} "
+                f"(orders_end={expected_end}, positions={pos_count}, per-position trailer=12)"
+            )
+        orders = _parse_counted_records(
+            body[order_offset:], ORDER_SCHEMA, ORDER_FIELD_NAMES, segment_end=4 + ord_count * ord_size
+        )
         return {"positions": positions, "orders": orders}
 
     @staticmethod

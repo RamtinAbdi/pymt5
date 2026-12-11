@@ -32,6 +32,7 @@ from pymt5.constants import (
     CMD_TRADE_UPDATE_PUSH,
 )
 from pymt5.events import AccountEvent, BookEvent, TickEvent, TradeResultEvent
+from pymt5.exceptions import ProtocolError
 from pymt5.protocol import SeriesCodec, get_series_size
 from pymt5.schemas import (
     DEAL_FIELD_NAMES,
@@ -310,11 +311,34 @@ def _parse_trade_transaction_6380(body: bytes) -> dict[str, Any] | None:
 
 
 def _parse_orders_after_positions(body: bytes) -> RecordList:
-    """Parse the orders section that follows positions in a ``cmd=4`` frame."""
+    """Parse the orders section that follows positions in a ``cmd=4`` frame.
+
+    Live cmd=4 bodies carry a trailer after the orders segment of exactly
+    12 zero bytes per position (``12 * pos_count``; zero when there are no
+    positions). The whole body must tile exactly -- positions segment +
+    orders segment + trailer -- else ``ProtocolError`` is raised; the
+    handlers catch it via ``_PARSE_ERRORS`` and drop the frame.
+    """
+    if not body:
+        return []
     pos_size = get_series_size(POSITION_SCHEMA)
-    pos_count = struct.unpack_from("<I", body, 0)[0] if body else 0
+    pos_count = struct.unpack_from("<I", body, 0)[0]
     order_offset = 4 + pos_count * pos_size
-    return _parse_counted_records(body[order_offset:], ORDER_SCHEMA, ORDER_FIELD_NAMES)
+    if len(body) < order_offset + 4:
+        raise ProtocolError(f"truncated orders segment: expected_at_least={order_offset + 4} body_length={len(body)}")
+    ord_count = struct.unpack_from("<I", body, order_offset)[0]
+    ord_size = get_series_size(ORDER_SCHEMA)
+    expected_end = order_offset + 4 + ord_count * ord_size
+    expected_length = expected_end + 12 * pos_count
+    if len(body) != expected_length:
+        kind = "truncated" if len(body) < expected_length else "trailing mismatch"
+        raise ProtocolError(
+            f"cmd=4 {kind}: expected_length={expected_length} body_length={len(body)} "
+            f"(orders_end={expected_end}, positions={pos_count}, per-position trailer=12)"
+        )
+    return _parse_counted_records(
+        body[order_offset:], ORDER_SCHEMA, ORDER_FIELD_NAMES, segment_end=4 + ord_count * ord_size
+    )
 
 
 class _PushHandlersMixin:
