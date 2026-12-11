@@ -1556,6 +1556,98 @@ async def test_resolve_conversion_rates_fails_completely():
     assert result is None
 
 
+async def test_resolve_conversion_rates_direct_subscribe_cold_once():
+    """Cold direct pair subscribes once; second call is warm with no new subscribe."""
+    client = _make_client_with_symbols()
+    subscribe_calls: list[list[int]] = []
+
+    async def fake_subscribe(symbol_ids: list[int]) -> None:
+        subscribe_calls.append(list(symbol_ids))
+        client._tick_cache_by_name["EURUSD"] = {"bid": 1.10, "ask": 1.11}
+        client._subscribed_ids = [1]
+
+    client.subscribe_ticks = fake_subscribe  # type: ignore[method-assign]
+    result = await client._resolve_conversion_rates(
+        source="EUR",
+        target="USD",
+        current_symbol="GBPUSD",
+        fallback_rate=0.0,
+    )
+    assert result is not None
+    assert subscribe_calls == [[1]]
+    result2 = await client._resolve_conversion_rates(
+        source="EUR",
+        target="USD",
+        current_symbol="GBPUSD",
+        fallback_rate=0.0,
+    )
+    assert result2 is not None
+    assert subscribe_calls == [[1]]
+
+
+async def test_resolve_conversion_rates_direct_subscribe_warm_none():
+    """Warm direct cache resolves without subscribing."""
+    client = _make_client_with_symbols()
+    client._tick_cache_by_name["EURUSD"] = {"bid": 1.10, "ask": 1.11}
+    subscribe_calls: list[list[int]] = []
+
+    async def fake_subscribe(symbol_ids: list[int]) -> None:
+        subscribe_calls.append(list(symbol_ids))
+
+    client.subscribe_ticks = fake_subscribe  # type: ignore[method-assign]
+    result = await client._resolve_conversion_rates(
+        source="EUR",
+        target="USD",
+        current_symbol="GBPUSD",
+        fallback_rate=0.0,
+    )
+    assert result is not None
+    assert subscribe_calls == []
+
+
+async def test_resolve_conversion_rates_direct_subscribe_already_subscribed_fast_path():
+    """Already-subscribed cold direct pair returns None fast without subscribing or waiting."""
+    client = _make_client_with_symbols()
+    client._subscribed_ids = [1]
+    subscribe_calls: list[list[int]] = []
+
+    async def fake_subscribe(symbol_ids: list[int]) -> None:
+        subscribe_calls.append(list(symbol_ids))
+
+    client.subscribe_ticks = fake_subscribe  # type: ignore[method-assign]
+    start = time.monotonic()
+    result = await client._resolve_conversion_rates(
+        source="EUR",
+        target="USD",
+        current_symbol="GBPUSD",
+        fallback_rate=0.0,
+    )
+    elapsed = time.monotonic() - start
+    assert result is None
+    assert subscribe_calls == []
+    assert elapsed < 0.5
+
+
+async def test_resolve_conversion_rates_direct_subscribe_failure_degrades():
+    """Subscribe failure (ProtocolError, a ValueError) degrades to None without propagating."""
+    client = _make_client_with_symbols()
+    subscribe_calls: list[list[int]] = []
+
+    async def fake_subscribe(symbol_ids: list[int]) -> None:
+        subscribe_calls.append(list(symbol_ids))
+        raise ProtocolError("subscribe failed")
+
+    client.subscribe_ticks = fake_subscribe  # type: ignore[method-assign]
+    result = await client._resolve_conversion_rates(
+        source="EUR",
+        target="USD",
+        current_symbol="GBPUSD",
+        fallback_rate=0.0,
+    )
+    assert result is None
+    assert subscribe_calls == [[1]]
+
+
 # ===========================================================================
 # 25. _resolve_side_rate (lines 647-667)
 # ===========================================================================

@@ -7,8 +7,10 @@ sizes within the 800-line guideline.
 
 from __future__ import annotations
 
+import asyncio
 import re
 import struct
+import time
 from typing import TYPE_CHECKING, TypeVar
 
 from pymt5._logging import get_logger
@@ -20,6 +22,7 @@ from pymt5.constants import (
     FOREX_CALC_MODES,
     FUTURES_CALC_MODES,
 )
+from pymt5.exceptions import MT5ConnectionError, MT5TimeoutError
 from pymt5.types import Record, SymbolInfo
 
 if TYPE_CHECKING:
@@ -57,6 +60,10 @@ class _CurrencyMixin:
 
         def _fail_last_error(self, code: int, message: str) -> _T | None: ...
         async def load_symbols(self, use_gzip: bool = True) -> dict[str, SymbolInfo]: ...
+        async def _resolve_symbol_id(self, symbol: str) -> int | None: ...
+        async def subscribe_ticks(self, symbol_ids: list[int]) -> None: ...
+
+        _subscribed_ids: list[int]
 
     async def _resolve_conversion_rates(
         self,
@@ -74,6 +81,14 @@ class _CurrencyMixin:
             return None
         if _currencies_equal(source, target):
             return 1.0, 1.0
+        deadline = time.monotonic() + 2.0
+        await self._warm_direct_conversion_tick(
+            source=source,
+            target=target,
+            current_symbol=current_symbol,
+            fallback_rate=fallback_rate,
+            deadline=deadline,
+        )
         buy = await self._resolve_side_rate(
             source,
             target,
@@ -121,6 +136,41 @@ class _CurrencyMixin:
         if buy_usd > 0.0 and sell_usd > 0.0 and buy_target > 0.0 and sell_target > 0.0:
             return buy_usd * buy_target, sell_usd * sell_target
         return None
+
+    async def _warm_direct_conversion_tick(
+        self,
+        *,
+        source: str,
+        target: str,
+        current_symbol: str,
+        fallback_rate: float,
+        deadline: float,
+    ) -> None:
+        """Subscribe the direct conversion pair on demand and poll briefly for a tick."""
+        direct = await self._find_conversion_symbol_name(source, target)
+        if direct is None:
+            return
+        if self._get_conversion_prices(direct, current_symbol=current_symbol, fallback_rate=fallback_rate) is not None:
+            return
+        symbol_id = await self._resolve_symbol_id(direct)
+        if symbol_id is None:
+            return
+        if symbol_id in self._subscribed_ids:
+            return
+        try:
+            await self.subscribe_ticks([symbol_id])
+            while True:
+                if (
+                    self._get_conversion_prices(direct, current_symbol=current_symbol, fallback_rate=fallback_rate)
+                    is not None
+                ):
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                await asyncio.sleep(min(0.05, remaining))
+        except (MT5ConnectionError, MT5TimeoutError, RuntimeError, ValueError):
+            return
 
     async def _resolve_side_rate(
         self,
