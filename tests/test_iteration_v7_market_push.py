@@ -842,8 +842,22 @@ async def test_get_spreads_nonzero_code_raises_protocol_error() -> None:
     client = MT5WebClient()
     client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_GET_SPREADS, code=7, body=b""))
 
-    with pytest.raises(ProtocolError, match=r"spreads command 20 failed: code=7"):
+    with pytest.raises(ProtocolError, match=r"spreads command 20 failed: code=7") as exc_info:
         await client.get_spreads([1, 2])
+    assert "server rejected spreads request" not in str(exc_info.value)
+
+
+async def test_get_spreads_empty_form_nonzero_code_includes_hint() -> None:
+    client = MT5WebClient()
+    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_GET_SPREADS, code=1, body=b""))
+
+    with pytest.raises(ProtocolError, match=r"spreads command 20 failed: code=1") as exc_info:
+        await client.get_spreads(None)
+    assert "spreads command 20 failed: code=1" in str(exc_info.value)
+    assert (
+        "server rejected spreads request (code=1); empty-form request may be unsupported "
+        "— try explicit symbol ids (some servers return no records)" in str(exc_info.value)
+    )
 
 
 async def test_on_tick_event_async_callback_closed_before_execution_has_no_warning() -> None:

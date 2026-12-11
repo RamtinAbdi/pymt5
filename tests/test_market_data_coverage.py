@@ -837,7 +837,7 @@ async def test_get_spreads_with_symbol_ids():
 
 
 async def test_get_spreads_without_symbol_ids():
-    """get_spreads without symbol IDs sends empty payload (lines 274-275)."""
+    """get_spreads without symbol IDs sends counted-empty payload."""
     client = MT5WebClient()
     body = _build_spread_body([])
     client.transport.send_command = AsyncMock(
@@ -845,6 +845,59 @@ async def test_get_spreads_without_symbol_ids():
     )
     result = await client.get_spreads(symbol_ids=None)
     assert result == []
+    call_args = client.transport.send_command.call_args
+    payload = call_args[0][1] if len(call_args[0]) > 1 else call_args[1].get("payload", b"")
+    assert payload == struct.pack("<I", 0)
+
+
+async def test_get_spreads_empty_list_sends_counted_empty_payload():
+    """get_spreads([]) sends counted-empty payload struct.pack("<I", 0)."""
+    client = MT5WebClient()
+    body = _build_spread_body([])
+    client.transport.send_command = AsyncMock(
+        return_value=CommandResult(command=CMD_GET_SPREADS, code=0, body=body),
+    )
+    result = await client.get_spreads(symbol_ids=[])
+    assert result == []
+    call_args = client.transport.send_command.call_args
+    payload = call_args[0][1] if len(call_args[0]) > 1 else call_args[1].get("payload", b"")
+    assert payload == struct.pack("<I", 0)
+
+
+async def test_get_spreads_explicit_id_empty_demo_shape_returns_empty():
+    """Explicit-id demo echo shape returns [] via the absent branch.
+
+    Step-1 recorded values (plan 014): xau_id=234, code=0, len(body)=8,
+    first U32=234 (== xau_id), trailing/second U32=0,
+    body.hex()=ea00000000000000 (= struct.pack("<II", 234, 0)).
+    """
+    client = MT5WebClient()
+    body = struct.pack("<II", 234, 0)
+    assert body.hex() == "ea00000000000000"
+    client.transport.send_command = AsyncMock(
+        return_value=CommandResult(command=CMD_GET_SPREADS, code=0, body=body),
+    )
+    result = await client.get_spreads(symbol_ids=[234])
+    assert result == []
+
+
+async def test_get_spreads_explicit_id_truncated_count_raises_protocol_error():
+    """Explicit-id truncated count (count=2, one record, 92 bytes) raises."""
+    client = MT5WebClient()
+    body = (
+        struct.pack("<I", 2)
+        + _build_spread_body(
+            [
+                {"spread_id": 1, "flags": 0, "trade_symbol": "EURUSD", "param1": 0, "param2": 0, "spread_value": 1.5},
+            ]
+        )[4:]
+    )
+    assert len(body) == 92
+    client.transport.send_command = AsyncMock(
+        return_value=CommandResult(command=CMD_GET_SPREADS, code=0, body=body),
+    )
+    with pytest.raises(ProtocolError):
+        await client.get_spreads(symbol_ids=[1, 2])
 
 
 # ===========================================================================

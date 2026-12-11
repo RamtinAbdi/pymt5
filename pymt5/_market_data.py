@@ -427,20 +427,43 @@ class _MarketDataMixin(_CurrencyMixin):
         """Request spread data (cmd=20).
 
         Args:
-            symbol_ids: Optional list of symbol IDs to query. If None, sends empty payload.
+            symbol_ids: Optional list of symbol IDs to query. If None (or empty),
+                sends struct.pack("<I", 0) counted-empty form, i.e. the
+                struct.pack('<I', 0) counted-empty payload (uniform framing
+                with the explicit-ids counted form), not an empty payload.
 
         Returns:
             List of spread dicts with keys: spread_id, flags, trade_symbol, param1, param2, spread_value.
+
+        Classification (exact-or-absent, trailing_allowance=4 retained):
+            count=0, len=4, trailing=0 -> [] (exact branch);
+            count=0, len=8, trailing=4 -> [] (allowance branch);
+            count=0, any other trailing length -> ProtocolError;
+            first U32 == xau_id (>=1, read as count), second U32=0, len=8,
+            offset=4 == len-4 -> [] (demo echo shape, absent branch);
+            count>=1, len=4+count*88 exact -> parsed records;
+            count>=1, truncated with offset == len(body) -> ProtocolError;
+            count>=1, truncated landing exactly at len-4 -> partial records.
 
         """
         if symbol_ids:
             payload = struct.pack(f"<{len(symbol_ids) + 1}I", len(symbol_ids), *symbol_ids)
         else:
-            payload = b""
+            payload = struct.pack("<I", 0)
         result = await self.transport.send_command(CMD_GET_SPREADS, payload)
         if result.code != 0:
+            if not symbol_ids:
+                hint = (
+                    f"server rejected spreads request (code={result.code}); "
+                    "empty-form request may be unsupported — try explicit symbol ids "
+                    "(some servers return no records)"
+                )
+                raise ProtocolError(f"spreads command {CMD_GET_SPREADS} failed: code={result.code}; {hint}")
             raise ProtocolError(f"spreads command {CMD_GET_SPREADS} failed: code={result.code}")
-        # demo explicit-id 8-byte body (count + 4 trailing); classification revisited by plan 014
+        # Step-1 demo echo (plan 014): code=0, len(body)=8, xau_id=234, first U32=234,
+        # trailing/second U32=0, body.hex()=ea00000000000000
+        # (= struct.pack("<II", 234, 0)); offset=4 == len-4 absent branch -> [].
+        # Exact-or-absent trailing_allowance=4 RETAINED permanently; parser untouched.
         return _parse_counted_records(result.body, SPREAD_SCHEMA, SPREAD_FIELD_NAMES, trailing_allowance=4)
 
     async def subscribe_ticks(self, symbol_ids: list[int]) -> None:
