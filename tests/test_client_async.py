@@ -10,6 +10,7 @@ import pytest
 
 from pymt5.client import MT5WebClient, SymbolInfo, _parse_account_response
 from pymt5.constants import (
+    CMD_GET_ACCOUNT,
     CMD_LOGIN,
     CMD_SUBSCRIBE_BOOK,
     CMD_SUBSCRIBE_TICKS,
@@ -30,6 +31,7 @@ from pymt5.constants import (
     TRADE_RETCODE_INVALID_VOLUME,
     TRADE_RETCODE_NO_MONEY,
 )
+from pymt5.exceptions import ProtocolError
 from pymt5.protocol import SeriesCodec
 from pymt5.transport import CommandResult
 
@@ -1042,3 +1044,24 @@ def test_reconnect_guard_skips_if_in_progress():
     client._reconnect_task.cancel()
     loop.run_until_complete(asyncio.sleep(0))
     loop.close()
+
+
+# --- Plan 016 characterization (rewritten post-change in Step 2) ---
+
+
+async def test_terminal_info_raises_protocol_error_on_nonzero_cmd3_code():
+    client = MT5WebClient()
+    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_GET_ACCOUNT, code=1, body=b""))
+    with pytest.raises(ProtocolError) as excinfo:
+        await client.terminal_info()
+    assert str(excinfo.value) == f"account command {CMD_GET_ACCOUNT} failed: code=1"
+
+
+async def test_get_rates_propagates_protocol_error_from_get_account_and_caches_nothing():
+    client = MT5WebClient()
+    client._server_offset_cache = None
+    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_GET_ACCOUNT, code=1, body=b""))
+    with pytest.raises(ProtocolError) as excinfo:
+        await client.get_rates("EURUSD", 60, 1700000000, 1700003600)
+    assert str(excinfo.value) == f"account command {CMD_GET_ACCOUNT} failed: code=1"
+    assert client._server_offset_cache is None

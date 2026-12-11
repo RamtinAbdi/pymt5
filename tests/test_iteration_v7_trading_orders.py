@@ -925,3 +925,31 @@ class TestTypesAndHelpersAlignment:
     def test_trading_float_or_default_helper_exists(self) -> None:
         assert _TradingMixin._float_or_default(0.0, 10.0) == 0.0
         assert _TradingMixin._float_or_default(None, 10.0) == 10.0
+
+
+async def test_order_check_twice_raising_get_account_returns_minus99_dict() -> None:
+    client = _make_client()
+    client.symbol_info = AsyncMock(return_value=_symbol_info(trade_stops_level=0))
+    client.symbol_info_tick = MagicMock(return_value={"ask": 1.1000, "bid": 1.0998})
+    client.get_account = AsyncMock(side_effect=ProtocolError("account command 3 failed: code=1", code=1, command=3))
+    res = await client.order_check(
+        {"action": TRADE_ACTION_DEAL, "symbol": "EURUSD", "type": ORDER_TYPE_BUY, "volume": 0.1, "price": 1.1}
+    )
+    assert set(res) == {
+        "retcode",
+        "balance",
+        "equity",
+        "profit",
+        "margin",
+        "margin_free",
+        "margin_level",
+        "comment",
+        "request",
+    }
+    assert res["retcode"] == -99
+    assert res["balance"] == 0.0
+    assert res["equity"] == 0.0
+    assert res["profit"] == 0.0
+    assert res["margin"] == 0.0
+    assert res["margin_free"] == 0.0
+    assert res["margin_level"] == 0.0

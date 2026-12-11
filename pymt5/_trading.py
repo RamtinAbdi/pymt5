@@ -802,7 +802,10 @@ class _TradingMixin:
         except (KeyError, ValueError, TypeError, struct.error) as exc:
             message = f"order_check() failed: {exc}"
             self._last_error = (-99, message)
-            account = await self.get_account()
+            try:
+                account = await self.get_account()
+            except ProtocolError:
+                account = {}
             balance = self._float_or_default(account.get("balance"), 0.0)
             equity = self._float_or_default(account.get("equity"), balance)
             profit = self._float_or_default(account.get("profit"), 0.0)

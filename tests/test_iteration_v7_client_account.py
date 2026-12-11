@@ -16,6 +16,7 @@ from pymt5._pool import MT5ConnectionPool, PoolAccount
 from pymt5.client import MT5WebClient
 from pymt5.constants import (
     CMD_CHANGE_PASSWORD,
+    CMD_GET_ACCOUNT,
     CMD_INIT,
     CMD_LOGIN,
     CMD_OPEN_DEMO,
@@ -23,6 +24,7 @@ from pymt5.constants import (
     CMD_OTP_SETUP,
     CMD_SEND_VERIFY_CODES,
     CMD_VERIFY_CODE,
+    ORDER_TYPE_BUY,
     PROP_FIXED_STRING,
     PROP_I64,
     PROP_U8,
@@ -1179,3 +1181,83 @@ async def test_foreground_connect_tracks_timed_out_reconnect_task_in_quiescence(
     assert reconnect_task not in client._reconnect_close_tasks
     await client.connect()
     client.transport.connect.assert_awaited_once()
+
+
+# --- Plan 016 characterization (rewritten post-change in Step 2) ---
+
+
+async def test_get_account_raises_protocol_error_on_nonzero_cmd3_code() -> None:
+    client = MT5WebClient()
+    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_GET_ACCOUNT, code=1, body=b""))
+    with pytest.raises(ProtocolError) as excinfo:
+        await client.get_account()
+    assert str(excinfo.value) == f"account command {CMD_GET_ACCOUNT} failed: code=1"
+    assert excinfo.value.code == 1
+    assert excinfo.value.command == CMD_GET_ACCOUNT
+
+
+async def test_account_info_alias_raises_protocol_error_on_nonzero_cmd3_code() -> None:
+    client = MT5WebClient()
+    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_GET_ACCOUNT, code=1, body=b""))
+    with pytest.raises(ProtocolError) as excinfo:
+        await client.account_info()
+    assert str(excinfo.value) == f"account command {CMD_GET_ACCOUNT} failed: code=1"
+    assert excinfo.value.code == 1
+    assert excinfo.value.command == CMD_GET_ACCOUNT
+
+
+async def test_version_returns_none_minus99_on_nonzero_cmd3_code() -> None:
+    client = MT5WebClient()
+    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_GET_ACCOUNT, code=1, body=b""))
+    assert await client.version() is None
+    assert client.last_error()[0] == -99
+
+
+async def test_get_account_summary_derives_margin_free_when_parser_has_no_margin_keys() -> None:
+    client = MT5WebClient()
+    client.get_positions_and_orders = AsyncMock(return_value={"positions": [{"profit": 1.0}], "orders": [{}]})
+    client.get_account = AsyncMock(
+        return_value={
+            "balance": 9997.67,
+            "equity": 9999.18,
+            "credit": 0.0,
+            "leverage": 100,
+            "currency": "USD",
+            "server": "TestServer",
+        }
+    )
+    summary = await client.get_account_summary()
+    assert summary.margin == 0.0
+    assert summary.margin_free == summary.equity == 9999.18
+    assert summary.positions_count == 1
+    assert summary.orders_count == 1
+
+
+async def test_get_account_summary_preserves_present_margin_free() -> None:
+    client = MT5WebClient()
+    client.get_positions_and_orders = AsyncMock(return_value={"positions": [], "orders": []})
+    client.get_account = AsyncMock(
+        return_value={"balance": 10000.0, "equity": 10100.0, "margin": 500.0, "margin_free": 1234.5}
+    )
+    summary = await client.get_account_summary()
+    assert summary.margin_free == 1234.5
+
+
+async def test_order_calc_profit_returns_none_minus99_on_nonzero_cmd3_code() -> None:
+    client = MT5WebClient()
+    client.symbol_info = AsyncMock(return_value={"trade_symbol": "EURUSD", "currency_profit": "USD"})
+    client.get_account = AsyncMock(
+        side_effect=ProtocolError(f"account command {CMD_GET_ACCOUNT} failed: code=1", code=1, command=CMD_GET_ACCOUNT)
+    )
+    assert await client.order_calc_profit(ORDER_TYPE_BUY, "EURUSD", 0.1, 1.1, 1.105) is None
+    assert client.last_error()[0] == -99
+
+
+async def test_order_calc_margin_returns_none_minus99_on_nonzero_cmd3_code() -> None:
+    client = MT5WebClient()
+    client.symbol_info = AsyncMock(return_value={"trade_symbol": "EURUSD", "currency_margin": "EUR"})
+    client.get_account = AsyncMock(
+        side_effect=ProtocolError(f"account command {CMD_GET_ACCOUNT} failed: code=1", code=1, command=CMD_GET_ACCOUNT)
+    )
+    assert await client.order_calc_margin(ORDER_TYPE_BUY, "EURUSD", 0.1, 1.1) is None
+    assert client.last_error()[0] == -99

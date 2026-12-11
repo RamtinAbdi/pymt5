@@ -112,6 +112,12 @@ class _AccountMixin:
         The response has a complex multi-section format (header + trade settings).
         """
         result = await self.transport.send_command(CMD_GET_ACCOUNT)
+        if result.code != 0:
+            raise ProtocolError(
+                f"account command {CMD_GET_ACCOUNT} failed: code={result.code}",
+                code=result.code,
+                command=CMD_GET_ACCOUNT,
+            )
         return _parse_account_response(result.body)
 
     async def account_info(self) -> Record:
@@ -166,6 +172,12 @@ class _AccountMixin:
         This uses the proper account info command to get balance, equity,
         margin, leverage, etc., and supplements with position/order counts.
         Falls back to computing from positions if cmd=3 fails.
+
+        In both paths, ``positions_count``/``orders_count`` come from the cmd=4
+        snapshot, which on build 6380 is login-time state, stale after
+        in-session trades. The cmd=3 parser emits neither ``margin`` nor
+        ``margin_free``, so ``margin`` defaults to 0.0 and derived
+        ``margin_free`` equals ``equity`` -- correct only when ``margin == 0``.
         """
         data = await self.get_positions_and_orders()
         positions = data["positions"]
@@ -173,11 +185,14 @@ class _AccountMixin:
         try:
             acct = await self.get_account()
             if acct:
+                equity = acct.get("equity", 0.0)
+                margin = acct.get("margin", 0.0)
+                margin_free = acct.get("margin_free", equity - margin)
                 return AccountInfo(
                     balance=acct.get("balance", 0.0),
-                    equity=acct.get("equity", 0.0),
-                    margin=acct.get("margin", 0.0),
-                    margin_free=acct.get("margin_free", 0.0),
+                    equity=equity,
+                    margin=margin,
+                    margin_free=margin_free,
                     margin_level=acct.get("margin_level", 0.0),
                     profit=acct.get("profit", 0.0),
                     credit=acct.get("credit", 0.0),
