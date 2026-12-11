@@ -564,10 +564,21 @@ class _OrderHelpersMixin:
         if position_id <= 0:
             raise ValidationError(f"position_id must be > 0 to close a position, got {position_id}")
         d = self._resolve_digits(symbol, digits)
-        if order_type is not None:
-            ot = order_type
-        else:
-            ot = await self._detect_close_direction(position_id, symbol)
+        record, required_ot = await self._resolve_close_target(position_id, symbol)
+        if order_type is not None and order_type != required_ot:
+            raise ValidationError(
+                f"order_type={order_type} does not close position_id={position_id}; "
+                f"required opposite type is {required_ot}"
+            )
+        ot = order_type if order_type is not None else required_ot
+        tv = record.get("trade_volume")
+        if tv is None or int(tv) <= 0:
+            raise ValidationError(f"position_id={position_id} has missing or zero trade_volume: {tv!r}")
+        requested = self._volume_to_lots(volume)
+        if requested > int(tv):
+            raise ValidationError(
+                f"close volume {requested} (wire units) exceeds position_id={position_id} trade_volume {int(tv)}"
+            )
         return await self.trade_request(
             action_id=action_id,
             trade_action=self._market_trade_action(),
@@ -583,8 +594,8 @@ class _OrderHelpersMixin:
             type_reason=magic,
         )
 
-    async def _detect_close_direction(self, position_id: int, symbol: str) -> int:
-        """Detect the order type needed to close a position (opposite direction)."""
+    async def _resolve_close_target(self, position_id: int, symbol: str) -> tuple[Record, int]:
+        """Resolve the live position record and opposite order type needed to close it."""
         try:
             positions = await self.get_positions()
         except Exception as exc:
@@ -599,11 +610,16 @@ class _OrderHelpersMixin:
                     )
                 direction = position.get("trade_action")
                 if direction == POSITION_TYPE_SELL:
-                    return ORDER_TYPE_BUY
+                    return position, ORDER_TYPE_BUY
                 if direction == POSITION_TYPE_BUY:
-                    return ORDER_TYPE_SELL
+                    return position, ORDER_TYPE_SELL
                 raise ValidationError(f"unknown direction for position_id={position_id}: {direction!r}")
         raise ValidationError(f"position_id={position_id} not found in open positions")
+
+    async def _detect_close_direction(self, position_id: int, symbol: str) -> int:
+        """Detect the order type needed to close a position (opposite direction)."""
+        _record, opposite_type = await self._resolve_close_target(position_id, symbol)
+        return opposite_type
 
     async def close_position_by(
         self,

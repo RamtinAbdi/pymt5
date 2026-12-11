@@ -1980,9 +1980,24 @@ async def test_sell_stop_limit():
 async def test_close_position_with_explicit_order_type():
     """Test close_position with explicit order_type."""
     client = _make_client()
+    pos_body = _build_position_body(
+        [
+            {
+                "position_id": 12345,
+                "trade_symbol": "EURUSD",
+                "trade_action": POSITION_TYPE_BUY,
+                "trade_volume": 1_000_000,
+            }
+        ]
+    )
+    order_body = _build_order_body([])
+    positions_response = pos_body + order_body
     resp_body = _build_trade_response_body(retcode=TRADE_RETCODE_DONE)
     client.transport.send_command = AsyncMock(
-        return_value=CommandResult(command=CMD_TRADE_REQUEST, code=0, body=resp_body)
+        side_effect=[
+            CommandResult(command=CMD_GET_POSITIONS_ORDERS, code=0, body=positions_response),
+            CommandResult(command=CMD_TRADE_REQUEST, code=0, body=resp_body),
+        ]
     )
     result = await client.close_position(
         "EURUSD",
@@ -2003,6 +2018,7 @@ async def test_close_position_auto_detect_direction_buy():
                 "position_id": 12345,
                 "trade_symbol": "EURUSD",
                 "trade_action": POSITION_TYPE_SELL,
+                "trade_volume": 1_000_000,
             }
         ]
     )
@@ -2031,6 +2047,7 @@ async def test_close_position_auto_detect_direction_sell():
                 "position_id": 12345,
                 "trade_symbol": "EURUSD",
                 "trade_action": POSITION_TYPE_BUY,
+                "trade_volume": 1_000_000,
             }
         ]
     )
@@ -2049,7 +2066,7 @@ async def test_close_position_auto_detect_direction_sell():
 
 
 async def test_close_position_characterization_explicit_overshoot_sends():
-    """Pin current gap: explicit-correct type + overshoot volume sends unchecked."""
+    """Explicit-correct type + overshoot volume now raises before any send."""
     client = _make_client()
     client.get_positions = AsyncMock(
         return_value=[
@@ -2065,17 +2082,18 @@ async def test_close_position_characterization_explicit_overshoot_sends():
     client.transport.send_command = AsyncMock(
         return_value=CommandResult(command=CMD_TRADE_REQUEST, code=0, body=resp_body)
     )
-    result = await client.close_position(
-        "EURUSD",
-        position_id=12345,
-        volume=0.05,
-        order_type=ORDER_TYPE_SELL,
-    )
-    assert result.retcode == TRADE_RETCODE_DONE
+    with pytest.raises(ValidationError):
+        await client.close_position(
+            "EURUSD",
+            position_id=12345,
+            volume=0.05,
+            order_type=ORDER_TYPE_SELL,
+        )
+    client.transport.send_command.assert_not_awaited()
 
 
 async def test_close_position_characterization_wrong_direction_sends():
-    """Pin current gap: wrong-direction explicit type sends unchecked."""
+    """Wrong-direction explicit type now raises before any send."""
     client = _make_client()
     client.get_positions = AsyncMock(
         return_value=[
@@ -2091,13 +2109,14 @@ async def test_close_position_characterization_wrong_direction_sends():
     client.transport.send_command = AsyncMock(
         return_value=CommandResult(command=CMD_TRADE_REQUEST, code=0, body=resp_body)
     )
-    result = await client.close_position(
-        "EURUSD",
-        position_id=12345,
-        volume=0.01,
-        order_type=ORDER_TYPE_BUY,
-    )
-    assert result.retcode == TRADE_RETCODE_DONE
+    with pytest.raises(ValidationError):
+        await client.close_position(
+            "EURUSD",
+            position_id=12345,
+            volume=0.01,
+            order_type=ORDER_TYPE_BUY,
+        )
+    client.transport.send_command.assert_not_awaited()
 
 
 async def test_close_position_characterization_auto_partial_close_sends():
@@ -2124,6 +2143,69 @@ async def test_close_position_characterization_auto_partial_close_sends():
     )
     result = await client.close_position("EURUSD", position_id=12345, volume=0.01)
     assert result.retcode == TRADE_RETCODE_DONE
+
+
+@pytest.mark.parametrize(
+    ("mode", "order_type"),
+    [
+        ("explicit-correct", ORDER_TYPE_SELL),
+        ("explicit-wrong", ORDER_TYPE_BUY),
+        ("auto", None),
+    ],
+)
+@pytest.mark.parametrize(
+    ("case", "trade_volume", "volume"),
+    [
+        ("overshoot", 1_000_000, 0.05),
+        ("exact", 1_000_000, 0.01),
+        ("partial", 3_000_000, 0.01),
+    ],
+)
+async def test_close_position_order_type_volume_matrix(mode, order_type, case, trade_volume, volume):
+    """Matrix: {explicit-correct, explicit-wrong, None} x {overshoot, exact, partial}."""
+    client = _make_client()
+    pos_body = _build_position_body(
+        [
+            {
+                "position_id": 12345,
+                "trade_symbol": "EURUSD",
+                "trade_action": POSITION_TYPE_BUY,
+                "trade_volume": trade_volume,
+            }
+        ]
+    )
+    order_body = _build_order_body([])
+    positions_response = pos_body + order_body
+    resp_body = _build_trade_response_body(retcode=TRADE_RETCODE_DONE)
+    client.transport.send_command = AsyncMock(
+        side_effect=[
+            CommandResult(command=CMD_GET_POSITIONS_ORDERS, code=0, body=positions_response),
+            CommandResult(command=CMD_TRADE_REQUEST, code=0, body=resp_body),
+        ]
+    )
+    expect_raise = mode == "explicit-wrong" or case == "overshoot"
+    if expect_raise:
+        with pytest.raises(ValidationError):
+            await client.close_position(
+                "EURUSD",
+                position_id=12345,
+                volume=volume,
+                order_type=order_type,
+            )
+        trade_sends = [
+            call
+            for call in client.transport.send_command.await_args_list
+            if call.args and call.args[0] == CMD_TRADE_REQUEST
+        ]
+        assert trade_sends == []
+    else:
+        result = await client.close_position(
+            "EURUSD",
+            position_id=12345,
+            volume=volume,
+            order_type=order_type,
+        )
+        assert result.retcode == TRADE_RETCODE_DONE
 
 
 async def test_detect_close_direction_sell_position():
@@ -2651,9 +2733,24 @@ async def test_close_position_with_digits():
     """Test close_position with explicit digits."""
     client = _make_client()
     client._symbols["EURUSD"] = SymbolInfo(name="EURUSD", symbol_id=42, digits=5)
+    pos_body = _build_position_body(
+        [
+            {
+                "position_id": 12345,
+                "trade_symbol": "EURUSD",
+                "trade_action": POSITION_TYPE_BUY,
+                "trade_volume": 1_000_000,
+            }
+        ]
+    )
+    order_body = _build_order_body([])
+    positions_response = pos_body + order_body
     resp_body = _build_trade_response_body(retcode=TRADE_RETCODE_DONE)
     client.transport.send_command = AsyncMock(
-        return_value=CommandResult(command=CMD_TRADE_REQUEST, code=0, body=resp_body)
+        side_effect=[
+            CommandResult(command=CMD_GET_POSITIONS_ORDERS, code=0, body=positions_response),
+            CommandResult(command=CMD_TRADE_REQUEST, code=0, body=resp_body),
+        ]
     )
     result = await client.close_position(
         "EURUSD",

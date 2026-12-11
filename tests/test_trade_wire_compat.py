@@ -16,6 +16,7 @@ from pymt5.constants import (
     ORDER_TYPE_BUY_LIMIT,
     ORDER_TYPE_SELL,
     ORDER_TYPE_SELL_LIMIT,
+    POSITION_TYPE_BUY,
     TRADE_ACTION_DEAL,
     TRADE_ACTION_MODIFY,
     TRADE_ACTION_PENDING,
@@ -24,6 +25,7 @@ from pymt5.constants import (
     TRADE_RETCODE_INVALID_VOLUME,
     TRADE_RETCODE_NO_MONEY,
 )
+from pymt5.exceptions import ValidationError
 from pymt5.transport import CommandResult, MT5WebSocketTransport
 
 
@@ -125,6 +127,16 @@ async def test_auto_and_explicit_close_position_wire_by_build(
     else:
         client = make_client(profile)
         client.transport._server_build = server_build
+    client.get_positions = AsyncMock(
+        return_value=[
+            {
+                "position_id": 54321,
+                "trade_symbol": "EURUSD",
+                "trade_action": POSITION_TYPE_BUY,
+                "trade_volume": 10_000_000,
+            }
+        ]
+    )
     await client.close_position("EURUSD", 54321, 0.1, order_type=ORDER_TYPE_SELL)
     payload = payload_for(client)
     if profile == "build_6090" or (profile == "auto" and server_build >= 6380):
@@ -265,6 +277,16 @@ async def test_market_helpers_use_profile(profile: str, action: int, shift: int,
 @pytest.mark.parametrize(("profile", "action", "shift"), [("legacy", 1, 0), ("build_6090", 3, 12)])
 async def test_close_and_other_actions(profile: str, action: int, shift: int) -> None:
     client = make_client(profile)
+    client.get_positions = AsyncMock(
+        return_value=[
+            {
+                "position_id": 54321,
+                "trade_symbol": "EURUSD",
+                "trade_action": POSITION_TYPE_BUY,
+                "trade_volume": 10_000_000,
+            }
+        ]
+    )
     await client.close_position("EURUSD", 54321, 0.1, order_type=ORDER_TYPE_SELL)
     payload = payload_for(client)
     assert struct.unpack_from("<I", payload, 4)[0] == action
@@ -297,7 +319,9 @@ async def test_close_and_other_actions(profile: str, action: int, shift: int) ->
 )
 async def test_close_position_uses_opposite_side_on_matching_symbol(profile: str, action: int) -> None:
     client = make_client(profile)
-    client.get_positions = AsyncMock(return_value=[{"position_id": 1234, "trade_symbol": "EURUSD", "trade_action": 1}])
+    client.get_positions = AsyncMock(
+        return_value=[{"position_id": 1234, "trade_symbol": "EURUSD", "trade_action": 1, "trade_volume": 10_000_000}]
+    )
     await client.close_position("EURUSD", 1234, 0.1)
     payload = payload_for(client)
     assert struct.unpack_from("<I", payload, 4)[0] == action
@@ -309,6 +333,16 @@ async def test_close_position_uses_opposite_side_on_matching_symbol(profile: str
 async def test_market_helpers_preserve_action_id_and_flags(profile: str, method: str) -> None:
     client = make_client(profile)
     if method == "close_position":
+        client.get_positions = AsyncMock(
+            return_value=[
+                {
+                    "position_id": 1234,
+                    "trade_symbol": "EURUSD",
+                    "trade_action": POSITION_TYPE_BUY,
+                    "trade_volume": 10_000_000,
+                }
+            ]
+        )
         await client.close_position("EURUSD", 1234, 0.1, order_type=ORDER_TYPE_SELL, action_id=1001, type_flags=2)
     else:
         await getattr(client, method)("EURUSD", 0.1, action_id=1001, type_flags=2)
@@ -356,6 +390,43 @@ async def test_close_position_rejects_missing_or_mismatched_symbol(profile: str,
     client.get_positions = AsyncMock(return_value=[position])
     with pytest.raises(ValueError, match="symbol mismatch"):
         await client.close_position("EURUSD", 1234, 0.1)
+    client.transport.send_command.assert_not_awaited()
+
+
+@pytest.mark.parametrize("failure_mode", ["not-found", "symbol-mismatch", "query-failure"])
+async def test_close_position_explicit_type_fails_safely(failure_mode: str) -> None:
+    client = make_client()
+    if failure_mode == "not-found":
+        client.get_positions = AsyncMock(return_value=[])
+    elif failure_mode == "symbol-mismatch":
+        client.get_positions = AsyncMock(
+            return_value=[
+                {
+                    "position_id": 1234,
+                    "trade_symbol": "GBPUSD",
+                    "trade_action": POSITION_TYPE_BUY,
+                    "trade_volume": 10_000_000,
+                }
+            ]
+        )
+    else:
+        client.get_positions = AsyncMock(side_effect=RuntimeError("position query failed"))
+    with pytest.raises(ValidationError):
+        await client.close_position("EURUSD", 1234, 0.1, order_type=ORDER_TYPE_SELL)
+    client.transport.send_command.assert_not_awaited()
+
+
+@pytest.mark.parametrize("case", ["missing", "none", "zero"])
+async def test_close_position_missing_or_zero_trade_volume_fails_closed(case: str) -> None:
+    client = make_client()
+    position = {"position_id": 1234, "trade_symbol": "EURUSD", "trade_action": POSITION_TYPE_BUY}
+    if case == "none":
+        position["trade_volume"] = None
+    elif case == "zero":
+        position["trade_volume"] = 0
+    client.get_positions = AsyncMock(return_value=[position])
+    with pytest.raises(ValidationError):
+        await client.close_position("EURUSD", 1234, 0.1, order_type=ORDER_TYPE_SELL)
     client.transport.send_command.assert_not_awaited()
 
 
@@ -512,6 +583,16 @@ async def test_market_helpers_payload_filling_fok_at_96(method: str) -> None:
     if method in ("buy_market", "sell_market"):
         await getattr(client, method)("EURUSD", 0.01)
     elif method == "close_position":
+        client.get_positions = AsyncMock(
+            return_value=[
+                {
+                    "position_id": 54321,
+                    "trade_symbol": "EURUSD",
+                    "trade_action": POSITION_TYPE_BUY,
+                    "trade_volume": 10_000_000,
+                }
+            ]
+        )
         await client.close_position("EURUSD", 54321, 0.1, order_type=ORDER_TYPE_SELL)
     else:
         await client.close_position_by("EURUSD", 54321, 54322)
