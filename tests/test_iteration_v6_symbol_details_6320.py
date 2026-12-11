@@ -71,12 +71,14 @@ def test_two_independent_6320_records_decode_raw_values_without_greeks():
     assert second["flags"] == 2
 
 
-def test_6320_empty_body_calls_back_with_empty_list():
+def test_6320_empty_body_calls_back_with_empty_list(caplog):
+    caplog.set_level("DEBUG", logger="pymt5.client")
     client = MT5WebClient()
     client.transport._server_build = 6320
     callback = Mock()
     client.on_symbol_details(callback)(_result(b""))
-    callback.assert_called_once_with([])
+    callback.assert_not_called()
+    assert any(r.levelname == "DEBUG" and "dropping" in r.getMessage() for r in caplog.records)
 
 
 def test_unmarked_zero_values_are_not_backfilled_from_tick_cache():

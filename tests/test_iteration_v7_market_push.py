@@ -597,9 +597,7 @@ async def test_on_trade_result_event_falls_back_to_push_header_without_response_
     body = _trade_result_bytes(action_result_code=10004, action_order=555666, resp_retcode=None)
     await client.transport._dispatch(ResponseFrame(CMD_TRADE_RESULT_PUSH, 0, body))
 
-    assert len(events) == 1
-    assert events[0].retcode == 10004
-    assert events[0].order == 555666
+    assert events == []
 
 
 # ---------------------------------------------------------------------------

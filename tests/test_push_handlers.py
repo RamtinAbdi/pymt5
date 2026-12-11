@@ -658,23 +658,23 @@ class TestOnTick:
         assert ticks[0]["symbol"] == "EURUSD"
         assert ticks[1]["symbol"] == "GBPUSD"
 
-    def test_malformed_body_logs_error_no_callback(self) -> None:
+    def test_malformed_body_logs_error_no_callback(self, caplog) -> None:
+        caplog.set_level("DEBUG", logger="pymt5.client")
         client = MockClient()
         callback = MagicMock()
 
         client.on_tick(callback)
         handler = client.transport.on.call_args[0][1]
 
-        # Body too short to parse even one tick
+        # Body too short to parse even one tick -> parsed empty, dropped
         result = CommandResult(command=CMD_TICK_PUSH, code=0, body=b"\x01\x02")
         handler(result)
 
-        # Empty body returns empty list, callback IS called with []
-        # But a truly malformed body that causes parse_at to fail is different.
-        # With b"\x01\x02" the count is 0 (2 < tick_size), so callback gets []
-        callback.assert_called_once_with([])
+        callback.assert_not_called()
+        assert any(r.levelname == "DEBUG" and "dropping" in r.getMessage() for r in caplog.records)
 
-    def test_empty_body_calls_callback_with_empty_list(self) -> None:
+    def test_empty_body_calls_callback_with_empty_list(self, caplog) -> None:
+        caplog.set_level("DEBUG", logger="pymt5.client")
         client = MockClient()
         callback = MagicMock()
 
@@ -684,7 +684,8 @@ class TestOnTick:
         result = CommandResult(command=CMD_TICK_PUSH, code=0, body=b"")
         handler(result)
 
-        callback.assert_called_once_with([])
+        callback.assert_not_called()
+        assert any(r.levelname == "DEBUG" and "dropping" in r.getMessage() for r in caplog.records)
 
     def test_tick_without_symbol_mapping(self) -> None:
         """Tick for an unknown symbol_id should still parse but lack 'symbol' key."""
@@ -919,7 +920,8 @@ class TestOnAccountUpdate:
         assert "balance" in data
         assert "credit" in data
 
-    def test_empty_body_returns_empty_dict(self) -> None:
+    def test_empty_body_returns_empty_dict(self, caplog) -> None:
+        caplog.set_level("DEBUG", logger="pymt5.client")
         client = MockClient()
         callback = MagicMock()
 
@@ -929,9 +931,11 @@ class TestOnAccountUpdate:
         result = CommandResult(command=CMD_ACCOUNT_UPDATE_PUSH, code=0, body=b"")
         handler(result)
 
-        callback.assert_called_once_with({})
+        callback.assert_not_called()
+        assert any(r.levelname == "DEBUG" and "dropping" in r.getMessage() for r in caplog.records)
 
-    def test_short_body_returns_empty_dict(self) -> None:
+    def test_short_body_returns_empty_dict(self, caplog) -> None:
+        caplog.set_level("DEBUG", logger="pymt5.client")
         client = MockClient()
         callback = MagicMock()
 
@@ -941,7 +945,8 @@ class TestOnAccountUpdate:
         result = CommandResult(command=CMD_ACCOUNT_UPDATE_PUSH, code=0, body=b"\x01\x02\x03")
         handler(result)
 
-        callback.assert_called_once_with({})
+        callback.assert_not_called()
+        assert any(r.levelname == "DEBUG" and "dropping" in r.getMessage() for r in caplog.records)
 
 
 # ---------------------------------------------------------------------------
@@ -990,7 +995,8 @@ class TestOnBookUpdate:
         assert abs(entries[0]["bids"][0]["price"] - 1.10) < 1e-9
         assert abs(entries[0]["asks"][0]["price"] - 1.11) < 1e-9
 
-    def test_empty_body_returns_empty_list(self) -> None:
+    def test_empty_body_returns_empty_list(self, caplog) -> None:
+        caplog.set_level("DEBUG", logger="pymt5.client")
         client = MockClient()
         callback = MagicMock()
 
@@ -1000,21 +1006,24 @@ class TestOnBookUpdate:
         result = CommandResult(command=CMD_BOOK_PUSH, code=0, body=b"")
         handler(result)
 
-        callback.assert_called_once_with([])
+        callback.assert_not_called()
+        assert any(r.levelname == "DEBUG" and "dropping" in r.getMessage() for r in caplog.records)
 
-    def test_malformed_body_logs_error(self) -> None:
+    def test_malformed_body_logs_error(self, caplog) -> None:
+        caplog.set_level("DEBUG", logger="pymt5.client")
         client = MockClient()
         callback = MagicMock()
 
         client.on_book_update(callback)
         handler = client.transport.on.call_args[0][1]
 
-        # count=100 but no data for headers/levels => returns empty entries
+        # count=100 but no data for headers/levels => empty entries, dropped
         body = struct.pack("<I", 100) + b"\x00" * 2
         result = CommandResult(command=CMD_BOOK_PUSH, code=0, body=body)
         handler(result)
 
-        callback.assert_called_once_with([])
+        callback.assert_not_called()
+        assert any(r.levelname == "DEBUG" and "dropping" in r.getMessage() for r in caplog.records)
 
     def test_book_without_symbol_mapping(self) -> None:
         client = MockClient()
@@ -1077,7 +1086,8 @@ class TestOnSymbolDetails:
         assert details[0]["symbol_id"] == 999
         assert "symbol" not in details[0]
 
-    def test_empty_body_returns_empty_list(self) -> None:
+    def test_empty_body_returns_empty_list(self, caplog) -> None:
+        caplog.set_level("DEBUG", logger="pymt5.client")
         client = MockClient()
         callback = MagicMock()
 
@@ -1087,7 +1097,8 @@ class TestOnSymbolDetails:
         result = CommandResult(command=CMD_SYMBOL_DETAILS_PUSH, code=0, body=b"")
         handler(result)
 
-        callback.assert_called_once_with([])
+        callback.assert_not_called()
+        assert any(r.levelname == "DEBUG" and "dropping" in r.getMessage() for r in caplog.records)
 
     def test_6380_callback_receives_two_274_records(self) -> None:
         client = MockClient()
@@ -1207,8 +1218,9 @@ class TestOnTradeResult:
         assert "result" in data
         assert "retcode" in data["result"]
 
-    def test_action_only_body_no_result(self) -> None:
+    def test_action_only_body_no_result(self, caplog) -> None:
         """Body that only has the action part, no response part."""
+        caplog.set_level("DEBUG", logger="pymt5.client")
         client = MockClient()
         callback = MagicMock()
 
@@ -1228,12 +1240,11 @@ class TestOnTradeResult:
         result = CommandResult(command=CMD_TRADE_RESULT_PUSH, code=0, body=body)
         handler(result)
 
-        callback.assert_called_once()
-        data = callback.call_args[0][0]
-        assert "action_result_code" in data
-        assert "result" not in data
+        callback.assert_not_called()
+        assert any(r.levelname == "DEBUG" and "dropping" in r.getMessage() for r in caplog.records)
 
-    def test_empty_body_calls_callback_with_empty_dict(self) -> None:
+    def test_empty_body_calls_callback_with_empty_dict(self, caplog) -> None:
+        caplog.set_level("DEBUG", logger="pymt5.client")
         client = MockClient()
         callback = MagicMock()
 
@@ -1243,7 +1254,8 @@ class TestOnTradeResult:
         result = CommandResult(command=CMD_TRADE_RESULT_PUSH, code=0, body=b"")
         handler(result)
 
-        callback.assert_called_once_with({})
+        callback.assert_not_called()
+        assert any(r.levelname == "DEBUG" and "dropping" in r.getMessage() for r in caplog.records)
 
     def test_build_6380_result_fields_parse(self) -> None:
         body = _build_trade_result_push_body_6380()
@@ -1907,3 +1919,251 @@ class TestHandlerReturnValues:
         client = MockClient()
         handler = client.on_trade_transaction(MagicMock())
         assert callable(handler)
+
+
+class TestCharacterizationCodeFiltering:
+    def test_characterization_nonzero_code_tick_callback(self, caplog) -> None:
+        caplog.set_level("DEBUG", logger="pymt5.client")
+        client = MockClient()
+        client._symbols_by_id[1] = SymbolInfo(name="EURUSD", symbol_id=1, digits=5)
+        callback = MagicMock()
+        client.on_tick(callback)
+        handler = client.transport.on.call_args[0][1]
+        body = _build_tick_body(symbol_id=1, bid=1.1000)
+        handler(CommandResult(command=CMD_TICK_PUSH, code=1, body=body))
+        callback.assert_not_called()
+        assert any(r.levelname == "WARNING" and "dropping" in r.getMessage() for r in caplog.records)
+
+    def test_characterization_short_cmd19_callback_empty_dict(self, caplog) -> None:
+        caplog.set_level("DEBUG", logger="pymt5.client")
+        client = MockClient()
+        callback = MagicMock()
+        client.on_trade_result(callback)
+        handler = client.transport.on.call_args[0][1]
+        handler(CommandResult(command=CMD_TRADE_RESULT_PUSH, code=0, body=b""))
+        callback.assert_not_called()
+        assert any(r.levelname == "DEBUG" and "dropping" in r.getMessage() for r in caplog.records)
+
+    def test_characterization_empty_symbol_details_callback_empty_list(self, caplog) -> None:
+        caplog.set_level("DEBUG", logger="pymt5.client")
+        client = MockClient()
+        callback = MagicMock()
+        client.on_symbol_details(callback)
+        handler = client.transport.on.call_args[0][1]
+        handler(CommandResult(command=CMD_SYMBOL_DETAILS_PUSH, code=0, body=b""))
+        callback.assert_not_called()
+        assert any(r.levelname == "DEBUG" and "dropping" in r.getMessage() for r in caplog.records)
+
+
+class TestCodeNonzeroDrops:
+    def test_code_nonzero_on_tick_drops_with_warning(self, caplog) -> None:
+        caplog.set_level("DEBUG", logger="pymt5.client")
+        client = MockClient()
+        client._symbols_by_id[1] = SymbolInfo(name="EURUSD", symbol_id=1, digits=5)
+        callback = MagicMock()
+        client.on_tick(callback)
+        handler = client.transport.on.call_args[0][1]
+        handler(CommandResult(command=CMD_TICK_PUSH, code=1, body=_build_tick_body(symbol_id=1)))
+        callback.assert_not_called()
+        assert any(r.levelname == "WARNING" and "dropping" in r.getMessage() for r in caplog.records)
+
+    def test_code_nonzero_on_position_update_drops_with_warning(self, caplog) -> None:
+        caplog.set_level("DEBUG", logger="pymt5.client")
+        client = MockClient()
+        callback = MagicMock()
+        client.on_position_update(callback)
+        handler = client.transport.on.call_args[0][1]
+        handler(CommandResult(command=CMD_GET_POSITIONS_ORDERS, code=1, body=_build_position_body(count=1)))
+        callback.assert_not_called()
+        assert any(r.levelname == "WARNING" and "dropping" in r.getMessage() for r in caplog.records)
+
+    def test_code_nonzero_on_order_update_drops_with_warning(self, caplog) -> None:
+        caplog.set_level("DEBUG", logger="pymt5.client")
+        client = MockClient()
+        callback = MagicMock()
+        client.on_order_update(callback)
+        handler = client.transport.on.call_args[0][1]
+        handler(
+            CommandResult(
+                command=CMD_GET_POSITIONS_ORDERS, code=1, body=_build_positions_and_orders(pos_count=1, order_count=1)
+            )
+        )
+        callback.assert_not_called()
+        assert any(r.levelname == "WARNING" and "dropping" in r.getMessage() for r in caplog.records)
+
+    def test_code_nonzero_on_trade_update_drops_with_warning(self, caplog) -> None:
+        caplog.set_level("DEBUG", logger="pymt5.client")
+        client = MockClient()
+        callback = MagicMock()
+        client.on_trade_update(callback)
+        handler = client.transport.on.call_args[0][1]
+        handler(
+            CommandResult(
+                command=CMD_GET_POSITIONS_ORDERS, code=1, body=_build_positions_and_orders(pos_count=1, order_count=1)
+            )
+        )
+        callback.assert_not_called()
+        assert any(r.levelname == "WARNING" and "dropping" in r.getMessage() for r in caplog.records)
+
+    def test_code_nonzero_on_account_update_drops_with_warning(self, caplog) -> None:
+        caplog.set_level("DEBUG", logger="pymt5.client")
+        client = MockClient()
+        callback = MagicMock()
+        client.on_account_update(callback)
+        handler = client.transport.on.call_args[0][1]
+        handler(CommandResult(command=CMD_ACCOUNT_UPDATE_PUSH, code=1, body=_build_account_body()))
+        callback.assert_not_called()
+        assert any(r.levelname == "WARNING" and "dropping" in r.getMessage() for r in caplog.records)
+
+    def test_code_nonzero_on_symbol_details_drops_with_warning(self, caplog) -> None:
+        caplog.set_level("DEBUG", logger="pymt5.client")
+        client = MockClient()
+        callback = MagicMock()
+        client.on_symbol_details(callback)
+        handler = client.transport.on.call_args[0][1]
+        handler(CommandResult(command=CMD_SYMBOL_DETAILS_PUSH, code=1, body=_build_symbol_details_body(symbol_id=42)))
+        callback.assert_not_called()
+        assert any(r.levelname == "WARNING" and "dropping" in r.getMessage() for r in caplog.records)
+
+    def test_code_nonzero_on_trade_result_drops_with_warning(self, caplog) -> None:
+        caplog.set_level("DEBUG", logger="pymt5.client")
+        client = MockClient()
+        callback = MagicMock()
+        client.on_trade_result(callback)
+        handler = client.transport.on.call_args[0][1]
+        handler(CommandResult(command=CMD_TRADE_RESULT_PUSH, code=1, body=_build_trade_result_push_body()))
+        callback.assert_not_called()
+        assert any(r.levelname == "WARNING" and "dropping" in r.getMessage() for r in caplog.records)
+
+    def test_code_nonzero_on_trade_transaction_drops_with_warning(self, caplog) -> None:
+        caplog.set_level("DEBUG", logger="pymt5.client")
+        client = MockClient()
+        client.transport.server_build = 6380
+        callback = MagicMock()
+        client.on_trade_transaction(callback)
+        handler = client.transport.on.call_args[0][1]
+        handler(
+            CommandResult(
+                command=CMD_TRADE_UPDATE_PUSH, code=1, body=_build_trade_update_6380_type0_body(executed=False)
+            )
+        )
+        callback.assert_not_called()
+        assert any(r.levelname == "WARNING" and "dropping" in r.getMessage() for r in caplog.records)
+
+    def test_code_nonzero_on_book_update_drops_with_warning(self, caplog) -> None:
+        caplog.set_level("DEBUG", logger="pymt5.client")
+        client = MockClient()
+        callback = MagicMock()
+        client.on_book_update(callback)
+        handler = client.transport.on.call_args[0][1]
+        handler(CommandResult(command=CMD_BOOK_PUSH, code=1, body=_build_book_body(symbol_id=42)))
+        callback.assert_not_called()
+        assert any(r.levelname == "WARNING" and "dropping" in r.getMessage() for r in caplog.records)
+
+    def test_code_nonzero_on_tick_event_drops_with_warning(self, caplog) -> None:
+        caplog.set_level("DEBUG", logger="pymt5.client")
+        client = MockClient()
+        client._typed_tick_handlers = []
+        client._symbols_by_id[1] = SymbolInfo(name="EURUSD", symbol_id=1, digits=5)
+        callback = MagicMock()
+        client.on_tick_event(callback)
+        handler = client.transport.on.call_args[0][1]
+        handler(CommandResult(command=CMD_TICK_PUSH, code=1, body=_build_tick_body(symbol_id=1)))
+        callback.assert_not_called()
+        assert any(r.levelname == "WARNING" and "dropping" in r.getMessage() for r in caplog.records)
+
+    def test_code_nonzero_on_book_event_drops_with_warning(self, caplog) -> None:
+        caplog.set_level("DEBUG", logger="pymt5.client")
+        client = MockClient()
+        client._typed_book_handlers = []
+        callback = MagicMock()
+        client.on_book_event(callback)
+        handler = client.transport.on.call_args[0][1]
+        handler(CommandResult(command=CMD_BOOK_PUSH, code=1, body=_build_book_body(symbol_id=42)))
+        callback.assert_not_called()
+        assert any(r.levelname == "WARNING" and "dropping" in r.getMessage() for r in caplog.records)
+
+    def test_code_nonzero_on_trade_result_event_drops_with_warning(self, caplog) -> None:
+        caplog.set_level("DEBUG", logger="pymt5.client")
+        client = MockClient()
+        client._typed_trade_result_handlers = []
+        callback = MagicMock()
+        client.on_trade_result_event(callback)
+        handler = client.transport.on.call_args[0][1]
+        handler(CommandResult(command=CMD_TRADE_RESULT_PUSH, code=1, body=_build_trade_result_push_body()))
+        callback.assert_not_called()
+        assert any(r.levelname == "WARNING" and "dropping" in r.getMessage() for r in caplog.records)
+
+    def test_code_nonzero_on_account_event_drops_with_warning(self, caplog) -> None:
+        caplog.set_level("DEBUG", logger="pymt5.client")
+        client = MockClient()
+        client._typed_account_handlers = []
+        callback = MagicMock()
+        client.on_account_event(callback)
+        handler = client.transport.on.call_args[0][1]
+        handler(CommandResult(command=CMD_ACCOUNT_UPDATE_PUSH, code=1, body=_build_account_body()))
+        callback.assert_not_called()
+        assert any(r.levelname == "WARNING" and "dropping" in r.getMessage() for r in caplog.records)
+
+    def test_code_nonzero_cache_tick_push_no_mutation(self, caplog) -> None:
+        caplog.set_level("DEBUG", logger="pymt5.client")
+        client = MockClient()
+        client._symbols_by_id[1] = SymbolInfo(name="EURUSD", symbol_id=1, digits=5)
+        client._cache_tick_push(
+            CommandResult(command=CMD_TICK_PUSH, code=0, body=_build_tick_body(symbol_id=1, bid=1.1000))
+        )
+        assert abs(client._tick_cache_by_id[1]["bid"] - 1.1000) < 1e-9
+        client._cache_tick_push(
+            CommandResult(command=CMD_TICK_PUSH, code=1, body=_build_tick_body(symbol_id=1, bid=1.3000))
+        )
+        assert abs(client._tick_cache_by_id[1]["bid"] - 1.1000) < 1e-9
+        assert len(client._tick_history_by_id[1]) == 1
+        assert any(r.levelname == "WARNING" and "dropping" in r.getMessage() for r in caplog.records)
+
+    def test_code_nonzero_cache_book_push_no_mutation(self, caplog) -> None:
+        caplog.set_level("DEBUG", logger="pymt5.client")
+        client = MockClient()
+        client._symbols_by_id[42] = SymbolInfo(name="EURUSD", symbol_id=42, digits=5)
+        client._cache_book_push(
+            CommandResult(command=CMD_BOOK_PUSH, code=0, body=_build_book_body(symbol_id=42, bid_price=1.10))
+        )
+        assert abs(client._book_cache_by_id[42]["bids"][0]["price"] - 1.10) < 1e-9
+        client._cache_book_push(
+            CommandResult(command=CMD_BOOK_PUSH, code=1, body=_build_book_body(symbol_id=42, bid_price=1.20))
+        )
+        assert abs(client._book_cache_by_id[42]["bids"][0]["price"] - 1.10) < 1e-9
+        assert any(r.levelname == "WARNING" and "dropping" in r.getMessage() for r in caplog.records)
+
+    def test_typed_account_missing_balance_drops(self, caplog) -> None:
+        caplog.set_level("DEBUG", logger="pymt5.client")
+        client = MockClient()
+        client._typed_account_handlers = []
+        received: list = []
+        client.on_account_event(received.append)
+        handler = client.transport.on.call_args[0][1]
+        with patch("pymt5._push_handlers._parse_account_response", return_value={"equity": 0.0}):
+            handler(CommandResult(command=CMD_ACCOUNT_UPDATE_PUSH, code=0, body=b""))
+        assert received == []
+        assert any(r.levelname == "DEBUG" and "dropping" in r.getMessage() for r in caplog.records)
+        with patch("pymt5._push_handlers._parse_account_response", return_value={"balance": 0.0, "equity": 0.0}):
+            handler(CommandResult(command=CMD_ACCOUNT_UPDATE_PUSH, code=0, body=b""))
+        assert len(received) == 1
+        assert received[0].balance == 0.0
+        assert received[0].equity == 0.0
+
+    def test_typed_account_missing_equity_drops(self, caplog) -> None:
+        caplog.set_level("DEBUG", logger="pymt5.client")
+        client = MockClient()
+        client._typed_account_handlers = []
+        received: list = []
+        client.on_account_event(received.append)
+        handler = client.transport.on.call_args[0][1]
+        with patch("pymt5._push_handlers._parse_account_response", return_value={"balance": 0.0}):
+            handler(CommandResult(command=CMD_ACCOUNT_UPDATE_PUSH, code=0, body=b""))
+        assert received == []
+        assert any(r.levelname == "DEBUG" and "dropping" in r.getMessage() for r in caplog.records)
+        with patch("pymt5._push_handlers._parse_account_response", return_value={"balance": 0.0, "equity": 0.0}):
+            handler(CommandResult(command=CMD_ACCOUNT_UPDATE_PUSH, code=0, body=b""))
+        assert len(received) == 1
+        assert received[0].balance == 0.0
+        assert received[0].equity == 0.0

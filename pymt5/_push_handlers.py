@@ -326,10 +326,16 @@ class _PushHandlersMixin:
         """
 
         def _handler(result: CommandResult) -> Awaitable[None] | None:
+            if result.code != 0:
+                logger.warning("dropping cmd=%d push with code=%d", result.command, result.code)
+                return None
             try:
                 ticks = self._parse_ticks(result.body)
             except _PARSE_ERRORS as exc:
                 logger.error("tick parse error: %s", exc)
+                return None
+            if not ticks:
+                logger.debug("dropping empty tick push (cmd=%d)", result.command)
                 return None
             return callback(ticks)
 
@@ -346,6 +352,9 @@ class _PushHandlersMixin:
         """
 
         def _handler(result: CommandResult) -> Awaitable[None] | None:
+            if result.code != 0:
+                logger.warning("dropping cmd=%d push with code=%d", result.command, result.code)
+                return None
             try:
                 positions = _parse_counted_records(result.body, POSITION_SCHEMA, POSITION_FIELD_NAMES)
             except _PARSE_ERRORS as exc:
@@ -366,6 +375,9 @@ class _PushHandlersMixin:
         """
 
         def _handler(result: CommandResult) -> Awaitable[None] | None:
+            if result.code != 0:
+                logger.warning("dropping cmd=%d push with code=%d", result.command, result.code)
+                return None
             try:
                 orders = _parse_orders_after_positions(result.body)
             except _PARSE_ERRORS as exc:
@@ -387,6 +399,9 @@ class _PushHandlersMixin:
         """
 
         def _handler(result: CommandResult) -> Awaitable[None] | None:
+            if result.code != 0:
+                logger.warning("dropping cmd=%d push with code=%d", result.command, result.code)
+                return None
             try:
                 body = result.body
                 positions = _parse_counted_records(body, POSITION_SCHEMA, POSITION_FIELD_NAMES)
@@ -418,10 +433,16 @@ class _PushHandlersMixin:
         """
 
         def _handler(result: CommandResult) -> Awaitable[None] | None:
+            if result.code != 0:
+                logger.warning("dropping cmd=%d push with code=%d", result.command, result.code)
+                return None
             try:
                 data = _parse_account_response(result.body)
             except _PARSE_ERRORS as exc:
                 logger.error("account update parse error: %s", exc)
+                return None
+            if not data:
+                logger.debug("dropping empty account update (cmd=%d)", result.command)
                 return None
             return callback(data)
 
@@ -447,6 +468,9 @@ class _PushHandlersMixin:
         """
 
         def _handler(result: CommandResult) -> Awaitable[None] | None:
+            if result.code != 0:
+                logger.warning("dropping cmd=%d push with code=%d", result.command, result.code)
+                return None
             try:
                 build_6320_or_6380 = self.transport.server_build in (6320, 6380)
                 schema = SYMBOL_DETAILS_6320_SCHEMA if build_6320_or_6380 else SYMBOL_DETAILS_SCHEMA
@@ -471,6 +495,9 @@ class _PushHandlersMixin:
             except _PARSE_ERRORS as exc:
                 logger.error("symbol details parse error: %s", exc)
                 return None
+            if not details:
+                logger.debug("dropping empty symbol details push (cmd=%d)", result.command)
+                return None
             return callback(details)
 
         self.transport.on(CMD_SYMBOL_DETAILS_PUSH, _handler)
@@ -484,10 +511,16 @@ class _PushHandlersMixin:
         """
 
         def _handler(result: CommandResult) -> Awaitable[None] | None:
+            if result.code != 0:
+                logger.warning("dropping cmd=%d push with code=%d", result.command, result.code)
+                return None
             try:
                 data = _parse_trade_result_payload(result.body, server_build=self.transport.server_build)
             except _PARSE_ERRORS as exc:
                 logger.error("trade result push parse error: %s", exc)
+                return None
+            if "result" not in data:
+                logger.debug("dropping trade result push without result section (cmd=%d)", result.command)
                 return None
             return callback(data)
 
@@ -517,6 +550,9 @@ class _PushHandlersMixin:
         """
 
         def _handler(result: CommandResult) -> Awaitable[None] | None:
+            if result.code != 0:
+                logger.warning("dropping cmd=%d push with code=%d", result.command, result.code)
+                return None
             try:
                 body = result.body
                 if len(body) < 4:
@@ -579,10 +615,16 @@ class _PushHandlersMixin:
         """
 
         def _handler(result: CommandResult) -> Awaitable[None] | None:
+            if result.code != 0:
+                logger.warning("dropping cmd=%d push with code=%d", result.command, result.code)
+                return None
             try:
                 entries = _parse_book_entries(result.body, self._symbols_by_id)
             except _PARSE_ERRORS as exc:
                 logger.error("book update parse error: %s", exc)
+                return None
+            if not entries:
+                logger.debug("dropping empty book update (cmd=%d)", result.command)
                 return None
             return callback(entries)
 
@@ -599,6 +641,9 @@ class _PushHandlersMixin:
         """
 
         def _handler(result: CommandResult) -> Awaitable[None] | None:
+            if result.code != 0:
+                logger.warning("dropping cmd=%d push with code=%d", result.command, result.code)
+                return None
             try:
                 ticks = self._parse_ticks(result.body)
                 events = [
@@ -617,6 +662,9 @@ class _PushHandlersMixin:
             except _PARSE_ERRORS as exc:
                 logger.error("typed tick event parse error: %s", exc)
                 return None
+            if not events:
+                logger.debug("dropping empty tick push (cmd=%d)", result.command)
+                return None
             return _dispatch_event_list(callback, events)
 
         self.transport.on(CMD_TICK_PUSH, _handler)
@@ -627,6 +675,9 @@ class _PushHandlersMixin:
         """Register a typed callback that receives :class:`BookEvent` objects."""
 
         def _handler(result: CommandResult) -> Awaitable[None] | None:
+            if result.code != 0:
+                logger.warning("dropping cmd=%d push with code=%d", result.command, result.code)
+                return None
             try:
                 entries = _parse_book_entries(result.body, self._symbols_by_id)
                 events = [
@@ -641,6 +692,9 @@ class _PushHandlersMixin:
             except _PARSE_ERRORS as exc:
                 logger.error("typed book event parse error: %s", exc)
                 return None
+            if not events:
+                logger.debug("dropping empty book update (cmd=%d)", result.command)
+                return None
             return _dispatch_event_list(callback, events)
 
         self.transport.on(CMD_BOOK_PUSH, _handler)
@@ -651,8 +705,14 @@ class _PushHandlersMixin:
         """Register a typed callback that receives :class:`TradeResultEvent` objects."""
 
         def _handler(result: CommandResult) -> Awaitable[None] | None:
+            if result.code != 0:
+                logger.warning("dropping cmd=%d push with code=%d", result.command, result.code)
+                return None
             try:
                 data = _parse_trade_result_payload(result.body, server_build=self.transport.server_build)
+                if "result" not in data:
+                    logger.debug("dropping trade result push without result section (cmd=%d)", result.command)
+                    return None
                 result_data = data.get("result", {})
                 event = TradeResultEvent(
                     retcode=int(result_data.get("retcode", data.get("action_result_code", 0))),
@@ -676,9 +736,15 @@ class _PushHandlersMixin:
         """Register a typed callback that receives :class:`AccountEvent` objects."""
 
         def _handler(result: CommandResult) -> Awaitable[None] | None:
+            if result.code != 0:
+                logger.warning("dropping cmd=%d push with code=%d", result.command, result.code)
+                return None
             try:
                 data = _parse_account_response(result.body)
                 if not data:
+                    return None
+                if "balance" not in data or "equity" not in data:
+                    logger.debug("dropping account event without balance/equity (cmd=%d)", result.command)
                     return None
                 event = AccountEvent(
                     balance=float(data.get("balance", 0.0)),
@@ -707,6 +773,9 @@ class _PushHandlersMixin:
         self.transport._callback_error_handlers.append(callback)
 
     def _cache_tick_push(self, result: CommandResult) -> None:
+        if result.code != 0:
+            logger.warning("dropping cmd=%d push with code=%d", result.command, result.code)
+            return None
         try:
             ticks = self._parse_ticks(result.body)
             wire_presence = _extract_tick_wire_presence(result.body)
@@ -766,6 +835,9 @@ class _PushHandlersMixin:
             self._tick_history_access_order.clear()
 
     def _cache_book_push(self, result: CommandResult) -> None:
+        if result.code != 0:
+            logger.warning("dropping cmd=%d push with code=%d", result.command, result.code)
+            return None
         try:
             for entry in _parse_book_entries(result.body, self._symbols_by_id):
                 symbol_id = int(entry["symbol_id"])

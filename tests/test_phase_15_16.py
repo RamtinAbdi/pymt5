@@ -512,14 +512,14 @@ class TestTypedTradeResultHandler:
         mixin.on_trade_result_event(cb)
         assert cb in mixin._typed_trade_result_handlers
 
-    def test_on_trade_result_event_empty_body(self):
+    def test_on_trade_result_event_empty_body(self, caplog):
+        caplog.set_level("DEBUG", logger="pymt5.client")
         mixin = _create_push_handlers_mixin()
         received = []
         handler = mixin.on_trade_result_event(received.append)
         handler(CommandResult(command=CMD_TRADE_RESULT_PUSH, code=0, body=b""))
-        assert len(received) == 1
-        # Empty body should produce a TradeResultEvent with defaults
-        assert received[0].retcode == 0
+        assert received == []
+        assert any(r.levelname == "DEBUG" and "dropping" in r.getMessage() for r in caplog.records)
 
 
 class TestTypedAccountHandler:
