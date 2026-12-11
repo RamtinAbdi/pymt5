@@ -226,6 +226,8 @@ def _extract_tick_wire_presence(body: bytes | None) -> list[tuple[bool, bool]]:
     if not body:
         return []
     tick_size = get_series_size(TICK_SCHEMA)
+    if len(body) % tick_size:
+        raise ProtocolError(f"tick body length {len(body)} is not a multiple of {tick_size}")
     count = len(body) // tick_size
     presence: list[tuple[bool, bool]] = []
     for idx in range(count):
@@ -356,6 +358,8 @@ def _parse_tick_batch(
     if not body:
         return []
     tick_size = get_series_size(TICK_SCHEMA)
+    if len(body) % tick_size:
+        raise ProtocolError(f"tick body length {len(body)} is not a multiple of {tick_size}")
     count = len(body) // tick_size
     ticks: RecordList = []
     batch_latest: dict[int, Record] = {}
@@ -410,7 +414,10 @@ def _parse_book_entries(body: bytes | None, symbols_by_id: dict[int, SymbolInfo]
     offset = 4
     for _ in range(count):
         if offset + header_size > len(body):
-            break
+            raise ProtocolError(
+                f"book header truncated: offset={offset} header_size={header_size} "
+                f"body_length={len(body)} count={count}"
+            )
         header_vals = SeriesCodec.parse_at(body, BOOK_HEADER_SCHEMA, offset)
         header = dict(zip(BOOK_HEADER_FIELD_NAMES, header_vals))
         offset += header_size
@@ -418,10 +425,18 @@ def _parse_book_entries(body: bytes | None, symbols_by_id: dict[int, SymbolInfo]
         levels: RecordList = []
         for _ in range(total_levels):
             if offset + level_size > len(body):
-                break
+                raise ProtocolError(
+                    f"book level truncated: offset={offset} level_size={level_size} body_length={len(body)} "
+                    f"bid_count={int(header['bid_count'])} ask_count={int(header['ask_count'])}"
+                )
             level_vals = SeriesCodec.parse_at(body, BOOK_LEVEL_SCHEMA, offset)
             levels.append(dict(zip(BOOK_LEVEL_FIELD_NAMES, level_vals)))
             offset += level_size
+        if len(levels) != total_levels:
+            raise ProtocolError(
+                f"book levels incomplete: levels={len(levels)} expected={total_levels} "
+                f"offset={offset} body_length={len(body)}"
+            )
         entry: Record = {
             "symbol_id": header["symbol_id"],
             "bids": levels[: int(header["bid_count"])],
@@ -431,6 +446,8 @@ def _parse_book_entries(body: bytes | None, symbols_by_id: dict[int, SymbolInfo]
         if sym_info:
             entry["symbol"] = sym_info.name
         entries.append(entry)
+    if offset != len(body):
+        raise ProtocolError(f"book body length mismatch: offset={offset} expected={len(body)} count={count}")
     return entries
 
 
@@ -648,6 +665,9 @@ def _parse_counted_records(
     body: bytes,
     schema: list[dict[str, int]],
     field_names: list[str],
+    *,
+    trailing_allowance: int = 0,
+    segment_end: int | None = None,
 ) -> RecordList:
     if not body or len(body) < 4:
         return []
@@ -661,4 +681,10 @@ def _parse_counted_records(
         vals = SeriesCodec.parse_at(body, schema, offset)
         records.append(dict(zip(field_names, vals)))
         offset += record_size
+    effective_end = segment_end if segment_end is not None else len(body)
+    if len(records) != count or not (offset == effective_end or offset == effective_end - trailing_allowance):
+        raise ProtocolError(
+            f"counted records length mismatch: count={count} records={len(records)} offset={offset} "
+            f"effective_end={effective_end} trailing_allowance={trailing_allowance} body_length={len(body)}"
+        )
     return records

@@ -122,6 +122,7 @@ def _parse_optional_counted_segment(
     schema: list[dict[str, int]],
     field_names: list[str],
     segment_name: str,
+    final_segment: bool = True,
 ) -> tuple[RecordList, int] | None:
     """Parse an optional counted array segment, returning ``None`` if truncated."""
     if offset >= len(body):
@@ -134,7 +135,10 @@ def _parse_optional_counted_segment(
     if offset + 4 + count * record_size > len(body):
         logger.error("trade transaction push parse error: truncated %s payload", segment_name)
         return None
-    records = _parse_counted_records(body[offset:], schema, field_names)
+    if final_segment:
+        records = _parse_counted_records(body[offset:], schema, field_names)
+    else:
+        records = _parse_counted_records(body[offset:], schema, field_names, segment_end=4 + count * record_size)
     return records, offset + 4 + count * record_size
 
 
@@ -356,7 +360,12 @@ class _PushHandlersMixin:
                 logger.warning("dropping cmd=%d push with code=%d", result.command, result.code)
                 return None
             try:
-                positions = _parse_counted_records(result.body, POSITION_SCHEMA, POSITION_FIELD_NAMES)
+                body = result.body
+                segment_end = None
+                if body and len(body) >= 4:
+                    pos_count = struct.unpack_from("<I", body, 0)[0]
+                    segment_end = 4 + pos_count * get_series_size(POSITION_SCHEMA)
+                positions = _parse_counted_records(body, POSITION_SCHEMA, POSITION_FIELD_NAMES, segment_end=segment_end)
             except _PARSE_ERRORS as exc:
                 logger.error("position update parse error: %s", exc)
                 return None
@@ -404,7 +413,11 @@ class _PushHandlersMixin:
                 return None
             try:
                 body = result.body
-                positions = _parse_counted_records(body, POSITION_SCHEMA, POSITION_FIELD_NAMES)
+                segment_end = None
+                if body and len(body) >= 4:
+                    pos_count = struct.unpack_from("<I", body, 0)[0]
+                    segment_end = 4 + pos_count * get_series_size(POSITION_SCHEMA)
+                positions = _parse_counted_records(body, POSITION_SCHEMA, POSITION_FIELD_NAMES, segment_end=segment_end)
                 orders = _parse_orders_after_positions(body)
             except _PARSE_ERRORS as exc:
                 logger.error("trade update parse error: %s", exc)
@@ -578,7 +591,9 @@ class _PushHandlersMixin:
                     vals = SeriesCodec.parse_at(body, TRADE_UPDATE_BALANCE_SCHEMA, offset)
                     data["balance_info"] = dict(zip(TRADE_UPDATE_BALANCE_FIELD_NAMES, vals))
                     offset += balance_size
-                    deals_result = _parse_optional_counted_segment(body, offset, DEAL_SCHEMA, DEAL_FIELD_NAMES, "deals")
+                    deals_result = _parse_optional_counted_segment(
+                        body, offset, DEAL_SCHEMA, DEAL_FIELD_NAMES, "deals", final_segment=False
+                    )
                     if deals_result is None:
                         return None
                     data["deals"], offset = deals_result

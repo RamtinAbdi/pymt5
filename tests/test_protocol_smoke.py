@@ -1,8 +1,12 @@
 import struct
 import zlib
 
-from pymt5.client import MT5WebClient, _parse_counted_records, _parse_rate_bars
+import pytest
+
+from pymt5._parsers import _extract_tick_wire_presence
+from pymt5.client import MT5WebClient, _parse_book_entries, _parse_counted_records, _parse_rate_bars, _parse_tick_batch
 from pymt5.crypto import initial_cipher, initial_key_bytes
+from pymt5.exceptions import ProtocolError
 from pymt5.helpers import decode_utf16le, encode_utf16le
 from pymt5.protocol import SeriesCodec, build_command, get_series_size, pack_outer, parse_response_frame
 from pymt5.schemas import (
@@ -209,6 +213,107 @@ def test_parse_counted_records():
 def test_parse_counted_records_empty():
     assert _parse_counted_records(b"", SYMBOL_BASIC_SCHEMA, SYMBOL_BASIC_FIELD_NAMES) == []
     assert _parse_counted_records(b"\x00\x00\x00\x00", SYMBOL_BASIC_SCHEMA, SYMBOL_BASIC_FIELD_NAMES) == []
+
+
+def _symbol_basic_record_bytes(symbol="GBPUSD", symbol_id=99):
+    from pymt5.constants import PROP_FIXED_STRING, PROP_U16, PROP_U32
+
+    return SeriesCodec.serialize(
+        [
+            (PROP_FIXED_STRING, symbol, 64),
+            (PROP_FIXED_STRING, "", 128),
+            (PROP_U32, 5),
+            (PROP_U32, symbol_id),
+            (PROP_FIXED_STRING, "", 256),
+            (PROP_U32, 0),
+            (PROP_FIXED_STRING, "USD", 64),
+            (PROP_U16, 0),
+        ]
+    )
+
+
+def test_characterization_counted_truncated_returns_partial():
+    rec = _symbol_basic_record_bytes()
+    body = struct.pack("<I", 2) + rec
+    with pytest.raises(ProtocolError):
+        _parse_counted_records(body, SYMBOL_BASIC_SCHEMA, SYMBOL_BASIC_FIELD_NAMES)
+
+
+def test_characterization_tick_remainder_dropped():
+    tick_size = get_series_size(TICK_SCHEMA)
+    body = bytes(tick_size + 30)
+    with pytest.raises(ProtocolError):
+        _parse_tick_batch(body, {})
+
+
+def test_characterization_book_truncated_returns_partial():
+    header = struct.pack("<IiiIIH", 42, 0, 0, 2, 0, 0)
+    level = struct.pack("<dq", 1.10, 100)
+    body = struct.pack("<I", 1) + header + level
+    with pytest.raises(ProtocolError):
+        _parse_book_entries(body, {})
+
+
+def test_characterization_counted_cmd34_trailing16_parses():
+    rec = _symbol_basic_record_bytes()
+    body_padded = struct.pack("<I", 1) + rec + bytes(16)
+    records = _parse_counted_records(body_padded, SYMBOL_BASIC_SCHEMA, SYMBOL_BASIC_FIELD_NAMES, trailing_allowance=16)
+    assert len(records) == 1
+    body_exact = struct.pack("<I", 1) + rec
+    records = _parse_counted_records(body_exact, SYMBOL_BASIC_SCHEMA, SYMBOL_BASIC_FIELD_NAMES, trailing_allowance=16)
+    assert len(records) == 1
+
+
+def test_counted_trailing_allowance16_exact_and_plus16_pass():
+    rec = _symbol_basic_record_bytes()
+    exact = struct.pack("<I", 1) + rec
+    assert len(_parse_counted_records(exact, SYMBOL_BASIC_SCHEMA, SYMBOL_BASIC_FIELD_NAMES, trailing_allowance=16)) == 1
+    padded = exact + bytes(16)
+    assert (
+        len(_parse_counted_records(padded, SYMBOL_BASIC_SCHEMA, SYMBOL_BASIC_FIELD_NAMES, trailing_allowance=16)) == 1
+    )
+
+
+def test_counted_trailing_allowance16_plus15_raises():
+    rec = _symbol_basic_record_bytes()
+    body = struct.pack("<I", 1) + rec + bytes(15)
+    with pytest.raises(ProtocolError):
+        _parse_counted_records(body, SYMBOL_BASIC_SCHEMA, SYMBOL_BASIC_FIELD_NAMES, trailing_allowance=16)
+
+
+def test_counted_trailing_allowance16_plus17_raises():
+    rec = _symbol_basic_record_bytes()
+    body = struct.pack("<I", 1) + rec + bytes(17)
+    with pytest.raises(ProtocolError):
+        _parse_counted_records(body, SYMBOL_BASIC_SCHEMA, SYMBOL_BASIC_FIELD_NAMES, trailing_allowance=16)
+
+
+def test_counted_segment_end_followed_by_more_bytes_passes():
+    rec = _symbol_basic_record_bytes()
+    segment_end = 4 + len(rec)
+    body = struct.pack("<I", 1) + rec + b"orders-tail"
+    records = _parse_counted_records(body, SYMBOL_BASIC_SCHEMA, SYMBOL_BASIC_FIELD_NAMES, segment_end=segment_end)
+    assert len(records) == 1
+
+
+def test_counted_segment_end_beyond_body_raises():
+    rec = _symbol_basic_record_bytes()
+    body = struct.pack("<I", 1) + rec
+    with pytest.raises(ProtocolError):
+        _parse_counted_records(body, SYMBOL_BASIC_SCHEMA, SYMBOL_BASIC_FIELD_NAMES, segment_end=len(body) + 16)
+
+
+def test_counted_segment_end_truncated_segment_raises():
+    rec = _symbol_basic_record_bytes()
+    body = struct.pack("<I", 1) + rec + b"tail"
+    with pytest.raises(ProtocolError):
+        _parse_counted_records(body, SYMBOL_BASIC_SCHEMA, SYMBOL_BASIC_FIELD_NAMES, segment_end=4 + 10)
+
+
+def test_extract_tick_wire_presence_remainder_raises():
+    tick_size = get_series_size(TICK_SCHEMA)
+    with pytest.raises(ProtocolError):
+        _extract_tick_wire_presence(bytes(tick_size + 30))
 
 
 def test_zlib_symbols_decompression():

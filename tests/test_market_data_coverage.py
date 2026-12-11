@@ -326,6 +326,55 @@ async def test_get_symbols_gzip():
     assert result[0]["trade_symbol"] == "EURUSD"
 
 
+async def test_get_symbols_gzip_cmd34_trailing16_raw_passes():
+    """cmd=34: 16 trailing bytes on the raw body before zlib.compress still parse."""
+    client = MT5WebClient()
+    symbols_data = [
+        {
+            "trade_symbol": "EURUSD",
+            "symbol_id": 1,
+            "digits": 5,
+            "symbol_description": "Euro",
+            "symbol_path": "Forex",
+            "trade_calc_mode": 0,
+            "basis": "",
+            "sector": 0,
+        },
+    ]
+    raw = _build_symbol_basic_body(symbols_data) + bytes(16)
+    body = b"\x00\x00\x00\x00" + zlib.compress(raw)
+    client.transport.send_command = AsyncMock(
+        return_value=CommandResult(command=CMD_GET_SYMBOLS_GZIP, code=0, body=body),
+    )
+    result = await client.get_symbols(use_gzip=True)
+    assert len(result) == 1
+    assert result[0]["trade_symbol"] == "EURUSD"
+
+
+async def test_get_symbols_non_gzip_cmd6_trailing16_passes():
+    """cmd=6: 16 trailing bytes on the uncompressed body still parse."""
+    client = MT5WebClient()
+    symbols_data = [
+        {
+            "trade_symbol": "GBPUSD",
+            "symbol_id": 2,
+            "digits": 5,
+            "symbol_description": "Pound",
+            "symbol_path": "Forex",
+            "trade_calc_mode": 0,
+            "basis": "",
+            "sector": 0,
+        },
+    ]
+    body = _build_symbol_basic_body(symbols_data) + bytes(16)
+    client.transport.send_command = AsyncMock(
+        return_value=CommandResult(command=CMD_GET_SYMBOLS, code=0, body=body),
+    )
+    result = await client.get_symbols(use_gzip=False)
+    assert len(result) == 1
+    assert result[0]["trade_symbol"] == "GBPUSD"
+
+
 async def test_get_symbols_gzip_empty_body():
     """get_symbols(use_gzip=True) returns empty list if body is too short."""
     client = MT5WebClient()

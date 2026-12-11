@@ -745,11 +745,10 @@ def test_parse_book_entries_truncated_level():
             {"propType": PROP_I64, "propValue": 100},
         ]
     )
-    # Only 1 level instead of 2 -- the loop should break at line 290
+    # Only 1 level instead of 2 -- strict tiling must raise
     body = count_header + header + bid_level
-    entries = _parse_book_entries(body, {})
-    assert len(entries) == 1
-    assert len(entries[0]["bids"]) == 1
+    with pytest.raises(ProtocolError):
+        _parse_book_entries(body, {})
 
 
 # --- _parse_f64_array (lines 322, 326) ---

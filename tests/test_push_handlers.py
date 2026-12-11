@@ -666,12 +666,25 @@ class TestOnTick:
         client.on_tick(callback)
         handler = client.transport.on.call_args[0][1]
 
-        # Body too short to parse even one tick -> parsed empty, dropped
+        # Body too short to parse even one tick -> strict parser raises, dropped
         result = CommandResult(command=CMD_TICK_PUSH, code=0, body=b"\x01\x02")
         handler(result)
 
         callback.assert_not_called()
-        assert any(r.levelname == "DEBUG" and "dropping" in r.getMessage() for r in caplog.records)
+        assert any(r.levelname == "ERROR" and "tick parse error" in r.getMessage() for r in caplog.records)
+
+    def test_truncated_tick_body_no_callback(self) -> None:
+        client = MockClient()
+        callback = MagicMock()
+
+        client.on_tick(callback)
+        handler = client.transport.on.call_args[0][1]
+
+        body = _build_tick_body(symbol_id=1) + bytes(30)
+        result = CommandResult(command=CMD_TICK_PUSH, code=0, body=body)
+        handler(result)
+
+        callback.assert_not_called()
 
     def test_empty_body_calls_callback_with_empty_list(self, caplog) -> None:
         caplog.set_level("DEBUG", logger="pymt5.client")
@@ -755,13 +768,12 @@ class TestOnPositionUpdate:
         client.on_position_update(callback)
         handler = client.transport.on.call_args[0][1]
 
-        # count=1000 but not enough data for records => parse returns []
+        # count=1000 but not enough data for records => strict parser raises, dropped
         body = struct.pack("<I", 1000) + b"\x00" * 10
         result = CommandResult(command=CMD_GET_POSITIONS_ORDERS, code=0, body=body)
         handler(result)
 
-        # _parse_counted_records handles short body by breaking out of loop
-        callback.assert_called_once_with([])
+        callback.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -1017,13 +1029,27 @@ class TestOnBookUpdate:
         client.on_book_update(callback)
         handler = client.transport.on.call_args[0][1]
 
-        # count=100 but no data for headers/levels => empty entries, dropped
+        # count=100 but no data for headers/levels => strict parser raises, dropped
         body = struct.pack("<I", 100) + b"\x00" * 2
         result = CommandResult(command=CMD_BOOK_PUSH, code=0, body=body)
         handler(result)
 
         callback.assert_not_called()
-        assert any(r.levelname == "DEBUG" and "dropping" in r.getMessage() for r in caplog.records)
+        assert any(r.levelname == "ERROR" and "book update parse error" in r.getMessage() for r in caplog.records)
+
+    def test_truncated_book_body_no_callback(self) -> None:
+        client = MockClient()
+        callback = MagicMock()
+
+        client.on_book_update(callback)
+        handler = client.transport.on.call_args[0][1]
+
+        # Header claims 2 bids but only one level present (trailing level cut).
+        body = _build_book_body(symbol_id=42, bid_count=2, ask_count=0)[:-16]
+        result = CommandResult(command=CMD_BOOK_PUSH, code=0, body=body)
+        handler(result)
+
+        callback.assert_not_called()
 
     def test_book_without_symbol_mapping(self) -> None:
         client = MockClient()
@@ -1738,6 +1764,17 @@ class TestCacheTickPush:
         # Both should reference the same deque object
         assert client._tick_history_by_id[1] is client._tick_history_by_name["EURUSD"]
 
+    def test_truncated_body_leaves_cache_unchanged(self) -> None:
+        client = MockClient()
+        client._symbols_by_id[1] = SymbolInfo(name="EURUSD", symbol_id=1, digits=5)
+
+        body = _build_tick_body(symbol_id=1) + bytes(30)
+        result = CommandResult(command=CMD_TICK_PUSH, code=0, body=body)
+        client._cache_tick_push(result)
+
+        assert len(client._tick_cache_by_id) == 0
+        assert len(client._tick_cache_by_name) == 0
+
     def test_empty_body_no_error(self) -> None:
         client = MockClient()
         result = CommandResult(command=CMD_TICK_PUSH, code=0, body=b"")
@@ -1855,6 +1892,17 @@ class TestCacheBookPush:
         client._cache_book_push(result)
 
         assert len(client._book_cache_by_id) == 0
+
+    def test_truncated_body_leaves_cache_unchanged(self) -> None:
+        client = MockClient()
+        client._symbols_by_id[42] = SymbolInfo(name="EURUSD", symbol_id=42, digits=5)
+
+        body = _build_book_body(symbol_id=42, bid_count=2, ask_count=0)[:-16]
+        result = CommandResult(command=CMD_BOOK_PUSH, code=0, body=body)
+        client._cache_book_push(result)
+
+        assert len(client._book_cache_by_id) == 0
+        assert len(client._book_cache_by_name) == 0
 
 
 # ---------------------------------------------------------------------------

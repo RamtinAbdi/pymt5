@@ -32,7 +32,7 @@ from pymt5.constants import (
     TRADE_RETCODE_NO_MONEY,
     TRADE_RETCODE_PLACED,
 )
-from pymt5.exceptions import ValidationError
+from pymt5.exceptions import ProtocolError, ValidationError
 from pymt5.helpers import pad_ascii, pad_bytes, truncate_ascii
 from pymt5.protocol import SeriesCodec
 from pymt5.schemas import (
@@ -632,7 +632,7 @@ class TestTradingShortBodyAndTruncation:
         assert tr.retcode == -1
         assert tr.success is False
 
-    async def test_truncated_positions_and_deals_do_not_raise_or_misparsed_orders(self) -> None:
+    async def test_truncated_positions_and_deals_raise_protocol_error(self) -> None:
         client = _make_client()
 
         pos_bytes = _serialize_from_schema(POSITION_SCHEMA, POSITION_FIELD_NAMES, {"position_id": 11})
@@ -641,18 +641,16 @@ class TestTradingShortBodyAndTruncation:
         client.transport.send_command = AsyncMock(
             return_value=CommandResult(command=CMD_GET_POSITIONS_ORDERS, code=0, body=truncated_pos_body)
         )
-        pos_res = await client.get_positions_and_orders()
-        assert len(pos_res["positions"]) == 1
-        assert pos_res["orders"] == []
+        with pytest.raises(ProtocolError):
+            await client.get_positions_and_orders()
 
         deal_bytes = _serialize_from_schema(DEAL_SCHEMA, DEAL_FIELD_NAMES, {"deal": 22})
         truncated_deal_body = struct.pack("<I", 2) + deal_bytes + struct.pack("<I", 999) + b"\x00" * 10
         client.transport.send_command = AsyncMock(
             return_value=CommandResult(command=CMD_GET_TRADE_HISTORY, code=0, body=truncated_deal_body)
         )
-        hist_res = await client.get_trade_history()
-        assert len(hist_res["deals"]) == 1
-        assert hist_res["orders"] == []
+        with pytest.raises(ProtocolError):
+            await client.get_trade_history()
 
 
 # =====================================================================

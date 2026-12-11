@@ -63,7 +63,7 @@ from pymt5.constants import (
     TRADE_RETCODE_PLACED,
     TRADE_RETCODE_TRADE_DISABLED,
 )
-from pymt5.exceptions import ValidationError
+from pymt5.exceptions import ProtocolError, ValidationError
 from pymt5.protocol import SeriesCodec, get_series_size
 from pymt5.schemas import (
     DEAL_FIELD_NAMES,
@@ -211,16 +211,24 @@ class _TradingMixin:
             A dictionary with ``positions`` and ``orders`` keys. Each value is
             a list of decoded trade records.
 
+        Raises:
+            ProtocolError: On truncated bodies whose positions segment does
+                not fit in the response body.
+
         """
         result = await self.transport.send_command(CMD_GET_POSITIONS_ORDERS)
         body = result.body
         if not body or len(body) < 4:
             return {"positions": [], "orders": []}
         pos_count = struct.unpack_from("<I", body, 0)[0]
-        positions = _parse_counted_records(body, POSITION_SCHEMA, POSITION_FIELD_NAMES)
-        if len(positions) < pos_count:
-            return {"positions": positions, "orders": []}
         pos_size = get_series_size(POSITION_SCHEMA)
+        if 4 + pos_count * pos_size > len(body):
+            raise ProtocolError(
+                f"truncated positions segment: expected_end={4 + pos_count * pos_size} body_length={len(body)}"
+            )
+        positions = _parse_counted_records(
+            body, POSITION_SCHEMA, POSITION_FIELD_NAMES, segment_end=4 + pos_count * pos_size
+        )
         order_offset = 4 + len(positions) * pos_size
         orders = _parse_counted_records(body[order_offset:], ORDER_SCHEMA, ORDER_FIELD_NAMES)
         return {"positions": positions, "orders": orders}
@@ -298,6 +306,10 @@ class _TradingMixin:
             A dictionary with ``deals`` and ``orders`` keys. Deal creation and
             update timestamps are normalized to milliseconds.
 
+        Raises:
+            ProtocolError: On truncated bodies whose deals segment does not
+                fit in the response body.
+
         """
         payload = struct.pack("<ii", from_ts, to_ts)
         result = await self.transport.send_command(CMD_GET_TRADE_HISTORY, payload)
@@ -306,20 +318,20 @@ class _TradingMixin:
             return {"deals": [], "orders": []}
         deal_size = get_series_size(DEAL_SCHEMA)
         deal_count = struct.unpack_from("<I", body, 0)[0]
+        if 4 + deal_count * deal_size > len(body):
+            raise ProtocolError(
+                f"truncated deals segment: expected_end={4 + deal_count * deal_size} body_length={len(body)}"
+            )
         deals = []
         offset = 4
         for _ in range(deal_count):
-            if offset + deal_size > len(body):
-                break
             vals = SeriesCodec.parse_at(body, DEAL_SCHEMA, offset)
             d = dict(zip(DEAL_FIELD_NAMES, vals))
             d["time_create"] = d["time_create"] * 1000 + d.get("time_create_ms", 0)
             d["time_update"] = d["time_update"] * 1000 + d.get("time_update_ms", 0)
             deals.append(d)
             offset += deal_size
-        orders = (
-            [] if len(deals) < deal_count else _parse_counted_records(body[offset:], ORDER_SCHEMA, ORDER_FIELD_NAMES)
-        )
+        orders = _parse_counted_records(body[offset:], ORDER_SCHEMA, ORDER_FIELD_NAMES)
         return {"deals": deals, "orders": orders}
 
     async def get_positions(self) -> RecordList:

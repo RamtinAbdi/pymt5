@@ -261,12 +261,14 @@ class _MarketDataMixin(_CurrencyMixin):
                     raw = await asyncio.to_thread(zlib.decompress, compressed)
                 except zlib.error as exc:
                     raise ProtocolError("failed to decompress symbol list") from exc
-                return _parse_counted_records(raw, SYMBOL_BASIC_SCHEMA, SYMBOL_BASIC_FIELD_NAMES)
+                # 2026-12-11 demo capture: cmd=34 decompressed raw carries 16 trailing bytes.
+                return _parse_counted_records(raw, SYMBOL_BASIC_SCHEMA, SYMBOL_BASIC_FIELD_NAMES, trailing_allowance=16)
             return []
         result = await self.transport.send_command(CMD_GET_SYMBOLS)
         if result.code != 0:
             raise ProtocolError(f"symbol list command {CMD_GET_SYMBOLS} failed: code={result.code}")
-        return _parse_counted_records(result.body, SYMBOL_BASIC_SCHEMA, SYMBOL_BASIC_FIELD_NAMES)
+        # 2026-12-11 demo capture: cmd=6 body carries 16 trailing bytes.
+        return _parse_counted_records(result.body, SYMBOL_BASIC_SCHEMA, SYMBOL_BASIC_FIELD_NAMES, trailing_allowance=16)
 
     async def symbols_total(self, use_gzip: bool = True) -> int:
         """Official-style helper returning the number of known symbols."""
@@ -438,7 +440,8 @@ class _MarketDataMixin(_CurrencyMixin):
         result = await self.transport.send_command(CMD_GET_SPREADS, payload)
         if result.code != 0:
             raise ProtocolError(f"spreads command {CMD_GET_SPREADS} failed: code={result.code}")
-        return _parse_counted_records(result.body, SPREAD_SCHEMA, SPREAD_FIELD_NAMES)
+        # demo explicit-id 8-byte body (count + 4 trailing); classification revisited by plan 014
+        return _parse_counted_records(result.body, SPREAD_SCHEMA, SPREAD_FIELD_NAMES, trailing_allowance=4)
 
     async def subscribe_ticks(self, symbol_ids: list[int]) -> None:
         """Subscribe to tick updates, retaining the last confirmed set on failure.
