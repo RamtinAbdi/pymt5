@@ -59,6 +59,7 @@ A rejected, malformed, or mismatched full-symbol response raises
 ``get_symbols(use_gzip=True)``, ``get_symbol_groups()``, and ``get_spreads()``
 likewise raise ``ProtocolError`` on decompression failures or nonzero server
 response codes.
+On build 6380, ``get_spreads()`` with no symbol ids sends the counted-empty form (``struct.pack("<I", 0)``); a count=0 response parses as ``[]`` (exact/allowance branches), any other trailing length raises ``ProtocolError``, and a server rejection raises ``ProtocolError`` hinting the empty-form request may be unsupported — try explicit symbol ids (some servers return no records).
 
 .. code-block:: python
 

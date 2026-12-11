@@ -118,7 +118,7 @@ their read-only or mutating scope is labeled explicitly.
 | `rate_bar_format="auto"` | Strict auto-detection | Ambiguous/mismatched historical response lengths raise `ProtocolError` |
 | `tick_price_mode="auto"` | Legacy heuristic | Prefer `scaled` or `normalized` after validating the target server/build |
 | `tick_price_modes={...}` | No overrides | Case-insensitive per-symbol tick price modes |
-| `trade_protocol="legacy"` | Legacy trade wire format | `build_6090` is an explicit, narrowly observed opt-in, not an automatic build selection |
+| `trade_protocol="auto"` | Auto-selected trade wire format | Default is auto-selected from the handshake build; on build 6380 (`>= 6380`) uses `build_6090`, otherwise `legacy` (including unknown build 0); explicit modes remain opt-ins |
 | `rate_limit=0` | Disabled | Optional token-bucket command throttling |
 
 Full settings and environment variables are in the

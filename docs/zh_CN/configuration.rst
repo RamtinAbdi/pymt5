@@ -69,9 +69,8 @@ build 的小规模授权样本进行验证。可以使用 ``scripts/demo_tick_pr
 交易请求：``trade_protocol``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-默认线格式为 ``legacy``。``build_6090`` 显式启用某个环境报告的保留字节和
-market-deal 行为。客户端不会根据握手 build 号自动推断该配置。券商、执行
-模式和 build 兼容性必须独立验证。
+默认 ``trade_protocol`` 为 ``"auto"``，根据握手 build 自动选择，
+每次发送时根据服务器 build 重新解析——build ``>= 6380`` 使用 ``build_6090``，否则（包括未知 build 0）使用 ``legacy``；显式模式仍为可选。券商、执行模式和 build 兼容性必须独立验证。
 
 环境变量
 --------
@@ -97,8 +96,8 @@ market-deal 行为。客户端不会根据握手 build 号自动推断该配置�
 核心客户端不会自动加载 ``.env``。请使用应用的密钥管理器或显式 dotenv
 加载器，并确保本地环境文件已被 Git 忽略。
 
-推荐的初始配置
---------------
+按服务器 build 选择初始配置
+----------------------------
 
 .. code-block:: python
 
@@ -111,8 +110,8 @@ market-deal 行为。客户端不会根据握手 build 号自动推断该配置�
        auto_reconnect=True,
        rate_bar_format="auto",
        tick_price_mode="auto",
-       trade_protocol="legacy",
+       trade_protocol="auto",
    )
 
-先执行只读查询。只有取得证据后才调整兼容模式；交易前请阅读
+上述 ``trade_protocol`` 是默认值，根据握手 build 自动选择（build 6380 使用 ``build_6090``，否则使用 ``legacy``）。先执行只读查询。只有取得证据后才调整兼容模式；交易前请阅读
 :doc:`reliability` 和 :doc:`security`。

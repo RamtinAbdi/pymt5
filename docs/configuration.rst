@@ -72,10 +72,11 @@ its output is evidence to inspect, not an automatic acceptance decision.
 Trade requests: ``trade_protocol``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``legacy`` is the default wire profile. ``build_6090`` opts into the reserved
-bytes and market-deal behavior reported for one environment. The client does
-not infer this profile from the handshake build number. Broker, execution-mode,
-and build compatibility must be established independently.
+The default is ``"auto"``: the profile is auto-selected from the handshake build,
+resolved fresh per trade send — ``>= 6380`` uses ``build_6090``, otherwise
+(including unknown build 0) ``legacy``; explicit ``legacy``/``build_6090``
+remain opt-ins. Broker, execution-mode, and build compatibility must still be
+established independently.
 
 Environment variables
 ---------------------
@@ -104,8 +105,8 @@ The core client does not automatically load ``.env``. Use your application's
 secret manager or an explicit dotenv loader. Keep local environment files
 ignored by Git.
 
-Recommended starting point
---------------------------
+Starting point by server build
+------------------------------
 
 .. code-block:: python
 
@@ -118,8 +119,11 @@ Recommended starting point
        auto_reconnect=True,
        rate_bar_format="auto",
        tick_price_mode="auto",
-       trade_protocol="legacy",
+       trade_protocol="auto",
    )
 
-Start with read-only queries. Change compatibility modes only from evidence,
-and review :doc:`reliability` and :doc:`security` before trading.
+The ``trade_protocol`` above is the default and is auto-selected from the
+handshake build (build ``>= 6380`` uses ``build_6090``, otherwise ``legacy``
+on build 6380 servers and earlier). Start with read-only queries. Change
+compatibility modes only from evidence, and review :doc:`reliability` and
+:doc:`security` before trading.

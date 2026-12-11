@@ -58,6 +58,8 @@ Implemented In pymt5
 - Market data: ``6``, ``7``, ``9``, ``11``, ``18``, ``20``, ``22``, ``34``, ``44``
 - Push handlers: ``8``, ``10``, ``13``, ``14``, ``15``, ``17``, ``19``, ``23``
 
+For build-6380 support status by command/area, see the table in :doc:`trading`.
+
 Command Meanings
 ----------------
 

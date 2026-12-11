@@ -137,15 +137,69 @@ Interpret ``TradeResult`` conservatively
 All trade submission helpers return :class:`~pymt5.TradeResult`. Important
 fields are ``retcode``, ``description``, ``success``, ``deal``, ``order``,
 ``volume``, ``price``, ``bid``, ``ask``, ``comment``, and ``request_id``.
-``success`` is true for retcode 0, placed, done, or partial-done. In particular,
-placed and partial-done are not proof of a final complete fill. Inspect
-subsequent trade results and authoritative account state.
+``success`` only reflects the retcode classification (0/placed/done/partial-done);
+on build 6380 a cmd=12 ack can be retcode 0 with zero ids whether executed or
+not, so ``success`` does not prove a fill. Inspect cmd=19 trade-result pushes
+and authoritative account state. In particular, placed and partial-done are
+not proof of a final complete fill.
 
 Current high-level helpers and ``order_send()`` encode lot volume as
 ``round(volume * 10**8)`` by default: 0.01 lots becomes ``1_000_000``. The
 low-level ``trade_request()`` expects this integer wire volume, not lots, and
 ``TradeResult.volume`` is also the wire integer. Do not reuse older examples
 that assume a different scale without validating the target protocol.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 22 28 50
+
+   * - Area/Command
+     - Build 6380 status
+     - Evidence/notes
+   * - cmd=19 trade-result push
+     - Supported on 6380.
+     - Dedicated ``*_6380`` layouts selected by server build (landed PR at
+       1c86ac5, 0b3bb50); still does not replace reconciliation.
+   * - cmd=10 trade-transaction push
+     - Supported on 6380.
+     - Dedicated framing (landed PR at 1c86ac5, 1c86ac5): type 0 exposes
+       ``orders``/``order`` (no ``flag_mask``/``transaction_type``), type 2
+       ``balance_info`` exposes ``balance`` + ``wire_field_1``..``wire_field_5``
+       (no equity/margin keys).
+   * - cmd=12 trade request (plan 004)
+     - Supported on 6380 as ack-not-verdict.
+     - Retcode 0/``success`` does not prove execution on 6380; reconcile via
+       cmd=19 and fresh-session positions/orders/deals.
+   * - Trade profile (``trade_protocol``, plan 005)
+     - Supported on 6380; auto-selected.
+     - Default ``trade_protocol="auto"`` is resolved fresh per trade send from
+       the transport server build: ``>= 6380`` uses ``build_6090``, otherwise
+       (including unknown build 0) ``legacy``; explicit modes remain opt-ins.
+   * - Pending helpers (plan 008)
+     - Supported on 6380.
+     - Pending RETURN works on 6380; FOK pending vanishes. Verify helper
+       results against fresh-session account state.
+   * - Cancel/modify pending (plan 008)
+     - Supported on 6380.
+     - ``cancel_pending_order()``/``modify_pending_order()`` send the
+       6380-working fields; sending does not guarantee resulting account
+       state — verify by fresh-session orders query.
+   * - cmd=4 in-session snapshot
+     - May be stale on 6380.
+     - Fresh-session reconciliation is required before treating in-session
+       counts as outcomes.
+   * - cmd=20 ``get_spreads`` (plan 014)
+     - Supported on 6380.
+     - With no symbol ids the empty form sends the counted-empty form
+       (``struct.pack("<I", 0)``); a count=0 response parses as ``[]``, any
+       other trailing length raises ``ProtocolError``, and a server rejection
+       raises ``ProtocolError`` hinting the empty-form request may be
+       unsupported — try explicit symbol ids.
+   * - cmd=17 symbol details (plan 002)
+     - Supported on 6380.
+     - 274-byte records on 6380 are parsed with the 6320 layout selected by
+       server build; a body whose length is not a multiple of the record
+       size is dropped with an error log, not partially parsed.
 
 Use ``order_send(request)`` for an official-style dictionary interface or
 ``trade_request(...)`` for explicit wire fields. These interfaces preserve the
@@ -154,12 +208,15 @@ caller-supplied action; they do not make an unsafe request safe.
 Select a trade wire profile deliberately
 ----------------------------------------
 
-``MT5WebClient(trade_protocol="legacy")`` is the default. The observed
-``"build_6090"`` profile inserts reserved bytes and makes ``buy_market()``,
-``sell_market()``, and ``close_position()`` use ``TRADE_ACTION_MARKET_DEAL``.
-The client does not select this profile automatically from the handshake build.
-Observations on selected demo symbols do not establish compatibility with
-other brokers, builds, or execution modes.
+The client default is ``trade_protocol="auto"``, resolved fresh per trade send
+from the transport server build: ``>= 6380`` uses the ``build_6090`` layout,
+otherwise (including unknown build 0) the ``legacy`` layout. Explicit
+``"legacy"``/``"build_6090"`` remain opt-ins; the ``build_6090`` profile
+inserts reserved bytes and makes ``buy_market()``, ``sell_market()``, and
+``close_position()`` use ``TRADE_ACTION_MARKET_DEAL``. Compatibility beyond
+the observed builds is not asserted, and observations on selected demo
+symbols do not establish compatibility with other brokers, builds, or
+execution modes.
 
 ``action_id`` and ``type_flags`` default to zero on the market helpers that
 accept them. Their server requirements are not established generally, and a
@@ -193,9 +250,10 @@ closing side is already known.
 opposite positions on the same symbol where the server supports it.
 ``modify_position_sltp()``, ``modify_pending_order()``, and
 ``close_position_by()`` also validate ``symbol`` (and finite positive prices
-for pending-order modifications) before sending. ``cancel_pending_order()``
-removes a pending order. None of these methods guarantees the resulting account
-state without a subsequent query.
+for pending-order modifications) before sending. Sending a
+``cancel_pending_order()`` request does not guarantee the resulting account state
+on build 6380; verify by a subsequent (fresh-session) orders query. None of
+these methods guarantees the resulting account state without a subsequent query.
 
 Never blindly retry an uncertain trade
 --------------------------------------

@@ -113,7 +113,7 @@ asyncio.run(main())
 | `rate_bar_format="auto"` | 严格自动识别 | 历史响应长度有歧义或不匹配时抛出 `ProtocolError` |
 | `tick_price_mode="auto"` | 旧版启发式 | 验证目标服务器/build 后，优先显式选择 `scaled` 或 `normalized` |
 | `tick_price_modes={...}` | 无覆盖 | 按品种设置 tick 价格模式，键不区分大小写 |
-| `trade_protocol="legacy"` | 旧版交易线格式 | `build_6090` 是基于有限观察的显式选项，不会根据 build 自动选择 |
+| `trade_protocol="auto"` | 自动选择交易线格式 | 默认根据握手 build 自动选择；build 6380（`>= 6380`）使用 `build_6090`，否则使用 `legacy`（包括未知 build 0）；显式模式仍为可选 |
 | `rate_limit=0` | 关闭 | 可选令牌桶命令限流 |
 
 完整设置与环境变量见[配置指南](https://cloudquant.github.io/pymt5/zh-CN/configuration.html)。

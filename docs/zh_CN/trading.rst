@@ -99,7 +99,7 @@
 谨慎解释 ``TradeResult``
 ------------------------
 
-所有交易提交辅助方法都返回 :class:`~pymt5.TradeResult`。重要字段包括 ``retcode``、``description``、``success``、``deal``、``order``、``volume``、``price``、``bid``、``ask``、``comment`` 和 ``request_id``。retcode 为 0、已下单、已完成或部分完成时，``success`` 为真。尤其是“已下单”和“部分完成”不能证明最终已全部成交。请检查后续交易结果和权威账户状态。
+所有交易提交辅助方法都返回 :class:`~pymt5.TradeResult`。重要字段包括 ``retcode``、``description``、``success``、``deal``、``order``、``volume``、``price``、``bid``、``ask``、``comment`` 和 ``request_id``。``success`` 仅反映 retcode 分类（0/已下单/已完成/部分完成）；在 build 6380 上，cmd=12 确认即使 retcode 为 0 且无任何 id，也可能已执行或未执行，因此 ``success`` 不能证明成交（does not prove a fill）。请检查 cmd=19 推送和权威账户状态。尤其是“已下单”和“部分完成”不能证明最终已全部成交。
 
 当前高级辅助方法和 ``order_send()`` 默认按 ``round(volume * 10**8)`` 编码手数：0.01 手变为 ``1_000_000``。底层 ``trade_request()`` 需要这种整数线上交易量，而不是手数；``TradeResult.volume`` 同样是线上整数。如果旧示例采用其他比例，未经目标协议验证不得复用。
 
@@ -108,7 +108,7 @@
 谨慎选择交易线上配置
 --------------------
 
-``MT5WebClient(trade_protocol="legacy")`` 是默认配置。观察到的 ``"build_6090"`` 配置会插入保留字节，并使 ``buy_market()``、``sell_market()`` 和 ``close_position()`` 使用 ``TRADE_ACTION_MARKET_DEAL``。客户端不会根据握手构建号自动选择此配置。对特定模拟品种的观察不能证明与其他券商、构建版本或执行模式兼容。
+默认 ``trade_protocol`` 为 ``"auto"``，根据握手 build 自动选择，resolved fresh per trade send（每次发送时根据服务器 build 重新解析）：``>= 6380`` 使用 ``build_6090`` 布局，否则（包括未知 build 0）使用 ``legacy`` 布局；显式 ``legacy``/``build_6090`` 仍为可选。对已观察构建之外的兼容性不作断言；对特定模拟品种的观察不能证明与其他券商、构建版本或执行模式兼容。
 
 支持这些参数的市价单辅助方法将 ``action_id`` 和 ``type_flags`` 默认设为零。服务器是否普遍要求这些字段尚未确定，而且不能把请求/响应标识符当作可靠的执行关联机制。请参阅 :doc:`reliability`。
 
@@ -128,7 +128,7 @@
 
 ``close_position()`` 会在发起网络查询前先校验 ``symbol`` 与 ``volume``，并要求持仓 ID 为正数。如果省略 ``order_type``，它会查询当前持仓并选择相反方向。如果输入无效、查询失败、持仓不存在、方向未知，或者品种缺失或与请求品种不同，它会在发送交易之前抛出 ``ValidationError``。只有已经明确预期的平仓方向时，才应传入显式 ``order_type``。
 
-在服务器支持的情况下，``close_position_by(symbol, position_id, position_by)`` 请求对同一品种的反向持仓执行 close-by。``modify_position_sltp()``、``modify_pending_order()`` 与 ``close_position_by()`` 在发送前同样会校验 ``symbol``（修改挂单还会校验有限正价格）。``cancel_pending_order()`` 删除挂单。未经后续查询，这些方法都不保证账户已经达到预期状态。
+在服务器支持的情况下，``close_position_by(symbol, position_id, position_by)`` 请求对同一品种的反向持仓执行 close-by。``modify_position_sltp()``、``modify_pending_order()`` 与 ``close_position_by()`` 在发送前同样会校验 ``symbol``（修改挂单还会校验有限正价格）。``cancel_pending_order()`` 发送请求并不保证 build 6380 上的最终账户状态（does not guarantee the resulting account state）；请通过后续新会话（fresh-session）订单查询验证。未经后续查询，这些方法都不保证账户已经达到预期状态。
 
 绝不盲目重试结果不确定的交易
 ----------------------------

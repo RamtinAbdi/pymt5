@@ -40,6 +40,7 @@
 ``load_symbols()`` 返回按名称索引的缓存副本。可使用 ``get_symbol_id()``、``get_symbol_info()`` 或 ``symbol_names`` 在本地查询。``subscribe_symbols()`` 和 ``subscribe_book_by_name()`` 依赖此缓存，名称不存在时会抛出 ``SymbolNotFoundError``。
 
 设置正的 ``symbol_cache_ttl`` 后，``load_symbols()`` 可以复用尚未过期的基础缓存。调用 ``invalidate_symbol_cache()`` 会同时清空基础品种元数据与已缓存的完整品种（``cmd=18``）记录，强制下一次加载刷新缓存。``symbol_info(name)`` 是详细信息的官方风格接口，通常使用完整品种数据并缓存返回记录。``get_full_symbol_info(name)`` 显式查询 cmd=18，仅在品种不存在时返回 ``None``。服务器拒绝、响应格式错误或记录不匹配时会抛出 ``ProtocolError``，不会误报为品种不存在。``get_symbols(use_gzip=True)``、``get_symbol_groups()`` 与 ``get_spreads()`` 在解压失败或服务端返回非零响应码时同样会抛出 ``ProtocolError``。
+在 build 6380 上，无 symbol_ids 时，``get_spreads()`` 发送 counted-empty 形式（``struct.pack("<I", 0)``）；count=0 响应解析为 ``[]``，其他 trailing 长度抛出 ``ProtocolError``，服务端拒绝时抛出 ``ProtocolError`` 并提示 empty-form 请求可能不受支持——请尝试显式 symbol ids（try explicit symbol ids）。
 
 .. code-block:: python
 

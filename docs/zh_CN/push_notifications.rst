@@ -25,7 +25,7 @@ pymt5 将解析后的服务器帧分派给同步或异步回调。本页示例�
      - 合并或分开的持仓/订单快照。**普通查询响应也会调用这些回调。**
    * - 10
      - ``on_trade_transaction()``
-     - 带 ``update_type`` 的交易字典；类型 2 包含余额信息、成交和持仓，其他类型描述订单事务。真实主动交易推送尚未得到验证。
+     - 带 ``update_type`` 的交易字典；build 6380 使用专用分帧（12 字节头加旧版大小的 ORDER/DEAL/POSITION 记录），由服务器 build 自动选择，并已对真实模拟帧验证；类型 0 暴露 ``orders``/``order``（无 ``flag_mask``/``transaction_type`` 键），类型 2 的 ``balance_info`` 暴露 ``balance`` 加 ``wire_field_1``..``wire_field_5``（无 equity/margin 键），其他类型描述订单事务。
    * - 14
      - ``on_account_update()``
      - 包含 balance/equity/margin 等字段的账户字典。
@@ -34,7 +34,7 @@ pymt5 将解析后的服务器帧分派给同步或异步回调。本页示例�
      - 扩展品种报价记录；原始值规则见下文。
    * - 19
      - ``on_trade_result()``
-     - 异步交易结果字典；响应足够大时包含嵌套的 ``result``。它不能替代账户核对。
+     - 异步交易结果字典；响应足够大时包含嵌套的 ``result``。build 6380 使用专用 ``*_6380`` 布局，由服务器 build 选择（build 未知时使用旧版布局 legacy layout）。它不能替代账户核对。
    * - 23
      - ``on_book_update()``
      - 订阅深度行情后，接收深度行情记录列表。
@@ -151,14 +151,14 @@ pymt5 将解析后的服务器帧分派给同步或异步回调。本页示例�
        if data.get("update_type") == 2:
            print("余额帧", data.get("balance_info"))
        else:
-           print("订单事务", data.get("transaction_type"))
+           print("订单事务", data.get("order", data.get("transaction_type")))
 
    client.on_trade_transaction(show_transaction)
    client.on_trade_result(
        lambda data: print(data.get("result", {}).get("retcode"))
    )
 
-这些回调只是观察结果，不是持久事务日志。build 6320 Web Terminal 会监听 cmd=10，但真实交易推送尚未得到验证。cmd=19 结果或单独的 retcode 不能证明最终执行；在作出交易决策之前应读取持仓、订单和成交，且绝不盲目重试超时或取消的交易。请参阅 :doc:`trading`。
+这些回调只是观察结果，不是持久事务日志。build 6320 Web Terminal 会监听 cmd=10。真实交易推送仅已在 build 6380 上得到验证，其他构建仍未经验证，cmd=19 结果或单独的 retcode 不能证明最终执行。在作出交易决策之前应读取持仓、订单和成交，且绝不盲目重试超时或取消的交易。请参阅 :doc:`trading`。
 
 品种详情和原始状态帧
 --------------------
