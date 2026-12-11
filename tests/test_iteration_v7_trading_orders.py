@@ -607,6 +607,19 @@ class TestOrderManagerHardening:
         assert updated2.filled_volume == pytest.approx(0.5)
         assert updated2.fill_price == pytest.approx(1.2505)
 
+    def test_retcode_zero_tracked_order_no_state_transition(self) -> None:
+        mgr = OrderManager()
+        mgr.track_order(42, "EURUSD", ORDER_TYPE_BUY, 1.0, 1.1)
+        updated = mgr.update_from_trade_result(
+            {"order": 42, "retcode": 0, "price": 1.105, "comment": "ack evidence"}
+        )
+        assert updated is not None
+        assert updated.state == OrderState.PENDING
+        assert updated.fill_price == pytest.approx(1.105)
+        assert updated.comment == "ack evidence"
+        assert updated.raw["retcode"] == 0
+        assert updated.raw["price"] == pytest.approx(1.105)
+
 
 # =====================================================================
 # 28.8 (S4-09): Short body / truncation guards in _trading.py
