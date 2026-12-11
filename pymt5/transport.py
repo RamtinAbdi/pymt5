@@ -928,7 +928,7 @@ class MT5WebSocketTransport:
             return order_offset + 4 + order_count * _ORDER_RECORD_SIZE <= len(body)
         if command == CMD_SYMBOL_DETAILS_PUSH:
             detail_size = (
-                _SYMBOL_DETAILS_6320_RECORD_SIZE if self._server_build == 6320 else _SYMBOL_DETAILS_RECORD_SIZE
+                _SYMBOL_DETAILS_6320_RECORD_SIZE if self._server_build in (6320, 6380) else _SYMBOL_DETAILS_RECORD_SIZE
             )
             return len(body) % detail_size == 0
         return True

@@ -32,7 +32,13 @@ from pymt5.constants import (
 from pymt5.crypto import initial_cipher
 from pymt5.exceptions import MT5ConnectionError, MT5TimeoutError, ProtocolError, ValidationError
 from pymt5.protocol import ResponseFrame, SeriesCodec, get_series_size, pack_outer, unpack_outer
-from pymt5.schemas import ORDER_SCHEMA, POSITION_SCHEMA, SYMBOL_DETAILS_6320_SCHEMA, SYMBOL_DETAILS_SCHEMA
+from pymt5.schemas import (
+    ORDER_SCHEMA,
+    POSITION_SCHEMA,
+    SYMBOL_DETAILS_6320_SCHEMA,
+    SYMBOL_DETAILS_6380_SCHEMA,
+    SYMBOL_DETAILS_SCHEMA,
+)
 from pymt5.transport import CommandResult, MT5WebSocketTransport, TransportState
 
 
@@ -570,6 +576,40 @@ async def test_shared_command_cmd17_rejects_unaligned_and_accepts_error_or_align
     await transport._dispatch(ResponseFrame(CMD_SYMBOL_DETAILS_PUSH, 5, b"err"))
     res2 = await asyncio.wait_for(task2, timeout=1.0)
     assert res2.code == 5
+
+
+async def test_cmd17_predicate_6380_accepts_548_rejects_unaligned_and_6381_rejects_548() -> None:
+    transport = MT5WebSocketTransport("ws://offline.invalid", timeout=0.5)
+    ws = _QueueWebSocket()
+    transport.ws = ws
+    transport.is_ready = True
+    transport._server_build = 6380
+    assert get_series_size(SYMBOL_DETAILS_6380_SCHEMA) == 274
+
+    task = asyncio.create_task(transport.send_command(CMD_SYMBOL_DETAILS_PUSH))
+    while not transport._pending.get(CMD_SYMBOL_DETAILS_PUSH):
+        await asyncio.sleep(0)
+
+    await transport._dispatch(ResponseFrame(CMD_SYMBOL_DETAILS_PUSH, 0, b"\x01\x02"))
+    assert not task.done()
+
+    await transport._dispatch(ResponseFrame(CMD_SYMBOL_DETAILS_PUSH, 0, b"\x00" * 548))
+    res = await asyncio.wait_for(task, timeout=1.0)
+    assert len(res.body) == 548
+
+    # >6380 fallback (predicate only): 548 % 292 != 0, so still rejected.
+    transport._server_build = 6381
+    legacy_size = get_series_size(SYMBOL_DETAILS_SCHEMA)
+    task2 = asyncio.create_task(transport.send_command(CMD_SYMBOL_DETAILS_PUSH))
+    while not transport._pending.get(CMD_SYMBOL_DETAILS_PUSH):
+        await asyncio.sleep(0)
+
+    await transport._dispatch(ResponseFrame(CMD_SYMBOL_DETAILS_PUSH, 0, b"\x00" * 548))
+    assert not task2.done()
+
+    await transport._dispatch(ResponseFrame(CMD_SYMBOL_DETAILS_PUSH, 0, b"\x00" * legacy_size))
+    res2 = await asyncio.wait_for(task2, timeout=1.0)
+    assert len(res2.body) == legacy_size
 
 
 # ---------------------------------------------------------------------------

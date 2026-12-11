@@ -671,6 +671,21 @@ SYMBOL_DETAILS_6320_FIELD_NAMES = [
     "wire_field_37", "flags",
 ]
 
+# Build 6380 verified 2026-12-11 (read-only demo capture, server_build=6380):
+# 1 cmd=17 frame, 2 records, nonzero_fields_mask=2 (2 nonzero fields_mask
+# records compared; 0 zero-mask records), tick_price_mode="scaled" captured
+# via client.on_tick (raw = normalized x 10^digits). Per-symbol matched
+# counts: XAUUSD>=1 (1 matched, symbol_id=234), EURUSD>=1 (1 matched,
+# symbol_id=339). Nearest complete tick per record (nearest rule):
+# XAUUSD record tick_time=1797022601, nearest tick_time=1797022602,
+# dt_s=1, bid=372472.0 ask=372504.0 raw, bid diff=8.0 raw, ask diff=8.0 raw;
+# EURUSD record tick_time=1797022600, nearest tick_time=1797022603,
+# dt_s=3, bid=107801.0 ask=107817.0 raw, bid diff=1.0 raw, ask diff=1.0 raw.
+# Maxima: max |dt_s|=3 (<=5s), max abs bid diff=8.0 raw (<=10 raw units),
+# max abs ask diff=8.0 raw (<=10 raw units).
+SYMBOL_DETAILS_6380_SCHEMA = SYMBOL_DETAILS_6320_SCHEMA
+SYMBOL_DETAILS_6380_FIELD_NAMES = SYMBOL_DETAILS_6320_FIELD_NAMES
+
 # ---------------------------------------------------------------------------
 # Trade Result Push (cmd 19)
 # Schema $p/Ap in JS — async trade execution result
@@ -1123,6 +1138,7 @@ _SCHEMA_PAIRS = [
     (TRADE_UPDATE_BALANCE_SCHEMA, TRADE_UPDATE_BALANCE_FIELD_NAMES, "TRADE_UPDATE_BALANCE"),
     (SYMBOL_DETAILS_SCHEMA, SYMBOL_DETAILS_FIELD_NAMES, "SYMBOL_DETAILS"),
     (SYMBOL_DETAILS_6320_SCHEMA, SYMBOL_DETAILS_6320_FIELD_NAMES, "SYMBOL_DETAILS_6320"),
+    (SYMBOL_DETAILS_6380_SCHEMA, SYMBOL_DETAILS_6380_FIELD_NAMES, "SYMBOL_DETAILS_6380"),
     (TRADE_RESULT_PUSH_SCHEMA, TRADE_RESULT_PUSH_FIELD_NAMES, "TRADE_RESULT_PUSH"),
     (TRADE_RESULT_RESPONSE_SCHEMA, TRADE_RESULT_RESPONSE_FIELD_NAMES, "TRADE_RESULT_RESPONSE"),
     (TRADE_RESULT_PUSH_6380_SCHEMA, TRADE_RESULT_PUSH_6380_FIELD_NAMES, "TRADE_RESULT_PUSH_6380"),

@@ -73,8 +73,9 @@ def test_cmd17_6380_body_legacy_stride_misparse(make_build_client):
     handler(result)
 
     callback.assert_called_once()
-    # Current legacy-stride misparse: 548 // 292 == 1 record, not 2.
-    assert len(callback.call_args.args[0]) == 1
+    details = callback.call_args.args[0]
+    assert len(details) == 2
+    assert [d["symbol_id"] for d in details] == [42, 99]
 
 
 def test_cmd12_short_ack_zero_ids(make_build_client):

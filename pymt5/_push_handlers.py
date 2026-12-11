@@ -440,11 +440,11 @@ class _PushHandlersMixin:
 
         def _handler(result: CommandResult) -> Awaitable[None] | None:
             try:
-                build_6320 = self.transport.server_build == 6320
-                schema = SYMBOL_DETAILS_6320_SCHEMA if build_6320 else SYMBOL_DETAILS_SCHEMA
-                field_names = SYMBOL_DETAILS_6320_FIELD_NAMES if build_6320 else SYMBOL_DETAILS_FIELD_NAMES
+                build_6320_or_6380 = self.transport.server_build in (6320, 6380)
+                schema = SYMBOL_DETAILS_6320_SCHEMA if build_6320_or_6380 else SYMBOL_DETAILS_SCHEMA
+                field_names = SYMBOL_DETAILS_6320_FIELD_NAMES if build_6320_or_6380 else SYMBOL_DETAILS_FIELD_NAMES
                 detail_size = get_series_size(schema)
-                if build_6320 and len(result.body) % detail_size:
+                if build_6320_or_6380 and len(result.body) % detail_size:
                     logger.error("symbol details body length is not a multiple of %d", detail_size)
                     return None
                 count = len(result.body) // detail_size

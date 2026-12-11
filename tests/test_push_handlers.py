@@ -187,6 +187,47 @@ def _build_symbol_details_body(symbol_id: int = 42) -> bytes:
     return SeriesCodec.serialize(schema_with_values)
 
 
+_WIRE_6380 = struct.Struct("<IqiI9d3qIQ3IqIq6d8qH")
+assert _WIRE_6380.size == 274
+
+
+def _build_6380_symbol_details_record(symbol_id: int, base: float, mask: int, flags: int) -> bytes:
+    prices = [base + offset for offset in range(9)]
+    return _WIRE_6380.pack(
+        symbol_id,
+        mask,
+        1_700_000_000,
+        30,
+        *prices,
+        1300,
+        1400,
+        1500,
+        1600,
+        1700,
+        1800,
+        1900,
+        2000,
+        2100,
+        2200,
+        2300,
+        2400.5,
+        2500.5,
+        2600.5,
+        2700.5,
+        2800.5,
+        2900.5,
+        3000,
+        3100,
+        3200,
+        3300,
+        3400,
+        3500,
+        3600,
+        3700,
+        flags,
+    )
+
+
 def _build_trade_result_push_body() -> bytes:
     """Build a trade result push body (action + response)."""
     action_fields = []
@@ -1036,6 +1077,75 @@ class TestOnSymbolDetails:
         handler(result)
 
         callback.assert_called_once_with([])
+
+    def test_6380_callback_receives_two_274_records(self) -> None:
+        client = MockClient()
+        client.transport.server_build = 6380
+        client._symbols_by_id[638001] = SymbolInfo(name="EURUSD", symbol_id=638001, digits=5)
+        client._symbols_by_id[638002] = SymbolInfo(name="XAUUSD", symbol_id=638002, digits=2)
+        callback = MagicMock()
+
+        client.on_symbol_details(callback)
+        handler = client.transport.on.call_args[0][1]
+
+        body = _build_6380_symbol_details_record(638001, 387_838.0, 0x123456789, 1) + (
+            _build_6380_symbol_details_record(638002, 110_225.0, 7, 2)
+        )
+        handler(CommandResult(command=CMD_SYMBOL_DETAILS_PUSH, code=0, body=body))
+
+        callback.assert_called_once()
+        details = callback.call_args[0][0]
+        assert len(details) == 2
+        assert details[0]["symbol_id"] == 638001
+        assert details[0]["bid"] == 387_838.0
+        assert details[0]["ask"] == 387_841.0
+        assert details[0]["symbol"] == "EURUSD"
+        assert "wire_field_3" in details[0]
+        assert details[1]["symbol_id"] == 638002
+        assert details[1]["bid"] == 110_225.0
+        assert details[1]["ask"] == 110_228.0
+        assert details[1]["symbol"] == "XAUUSD"
+        assert "wire_field_3" in details[1]
+
+    def test_6380_truncated_body_no_callback(self) -> None:
+        client = MockClient()
+        client.transport.server_build = 6380
+        callback = MagicMock()
+
+        client.on_symbol_details(callback)
+        handler = client.transport.on.call_args[0][1]
+
+        body = _build_6380_symbol_details_record(638001, 387_838.0, 0x123456789, 1) + b"\x00"
+        handler(CommandResult(command=CMD_SYMBOL_DETAILS_PUSH, code=0, body=body))
+
+        callback.assert_not_called()
+
+    def test_above_6380_handler_fallback_legacy_floor_divide(self) -> None:
+        client = MockClient()
+        client.transport.server_build = 6381
+        callback = MagicMock()
+
+        client.on_symbol_details(callback)
+        handler = client.transport.on.call_args[0][1]
+
+        body = _build_6380_symbol_details_record(638001, 387_838.0, 0x123456789, 1) + (
+            _build_6380_symbol_details_record(638002, 110_225.0, 7, 2)
+        )
+        handler(CommandResult(command=CMD_SYMBOL_DETAILS_PUSH, code=0, body=body))
+
+        callback.assert_called_once()
+        details = callback.call_args[0][0]
+        assert len(details) == 1
+        assert "delta" in details[0]
+        assert "wire_field_3" not in details[0]
+
+        callback.reset_mock()
+        handler(CommandResult(command=CMD_SYMBOL_DETAILS_PUSH, code=0, body=_build_symbol_details_body(symbol_id=42)))
+        callback.assert_called_once()
+        legacy = callback.call_args[0][0]
+        assert len(legacy) == 1
+        assert "delta" in legacy[0]
+        assert "wire_field_3" not in legacy[0]
 
     def test_stops_if_body_shrinks_during_decode(self) -> None:
         client = MockClient()
