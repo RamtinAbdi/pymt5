@@ -4,10 +4,14 @@ Verifies callback registration, binary data parsing, caching behaviour,
 and error-path handling for every push handler method.
 """
 
+import asyncio
 import struct
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from pymt5._push_handlers import _parse_trade_result_payload, _PushHandlersMixin
+from pymt5._trading import _TradingMixin
 from pymt5.constants import (
     CMD_ACCOUNT_UPDATE_PUSH,
     CMD_BOOK_PUSH,
@@ -64,6 +68,13 @@ class MockClient(_PushHandlersMixin):
         self._tick_history_access_order: list = []
         self._book_cache_by_id: dict = {}
         self._book_cache_by_name: dict = {}
+
+
+class _TradeWaitClient(_PushHandlersMixin, _TradingMixin):
+    def __init__(self) -> None:
+        self.transport = MagicMock()
+        self.transport.server_build = 0  # set per test, e.g. 6380
+        self._typed_trade_result_handlers = []
 
 
 # ---------------------------------------------------------------------------
@@ -1324,6 +1335,78 @@ class TestOnTradeResult:
         assert event.volume == 1000000
         assert event.price == 3690.5
         assert event.comment == "done123"
+
+
+async def test_wait_for_trade_push_blank_comment_raises():
+    client = _TradeWaitClient()
+    with pytest.raises(ValueError):
+        await client.wait_for_trade_push("")
+    client.transport.on.assert_not_called()
+
+
+async def test_wait_for_trade_push_matching_done_resolves_and_unregisters():
+    client = _TradeWaitClient()
+    client.transport.server_build = 6380
+    task = asyncio.create_task(client.wait_for_trade_push("done6380"))
+    await asyncio.sleep(0)
+    handler = client.transport.on.call_args[0][1]
+    body = _build_trade_result_push_body_6380_golden()
+    handler(CommandResult(command=CMD_TRADE_RESULT_PUSH, code=0, body=body))
+    event = await task
+    assert event is not None
+    assert event.retcode == 10009
+    assert event.comment == "done6380"
+    client.transport.off.assert_called_once_with(CMD_TRADE_RESULT_PUSH, handler)
+    assert client._typed_trade_result_handlers == []
+
+
+async def test_wait_for_trade_push_nonmatching_then_matching():
+    client = _TradeWaitClient()
+    client.transport.server_build = 6380
+    task = asyncio.create_task(client.wait_for_trade_push("done6380"))
+    await asyncio.sleep(0)
+    handler = client.transport.on.call_args[0][1]
+    action_data = _serialize_named(
+        TRADE_RESULT_PUSH_6380_SCHEMA,
+        TRADE_RESULT_PUSH_6380_FIELD_NAMES,
+        {"comment": "done6380"},
+    )
+    resp_data = _serialize_named(
+        TRADE_RESULT_RESPONSE_6380_SCHEMA,
+        TRADE_RESULT_RESPONSE_6380_FIELD_NAMES,
+        {"retcode": 10009, "comment": "other6380"},
+    )
+    handler(CommandResult(command=CMD_TRADE_RESULT_PUSH, code=0, body=action_data + resp_data))
+    body = _build_trade_result_push_body_6380_golden()
+    handler(CommandResult(command=CMD_TRADE_RESULT_PUSH, code=0, body=body))
+    event = await task
+    assert event is not None
+    assert event.retcode == 10009
+    assert event.comment == "done6380"
+
+
+async def test_wait_for_trade_push_action_only_no_match_no_crash():
+    client = _TradeWaitClient()
+    client.transport.server_build = 6380
+    task = asyncio.create_task(client.wait_for_trade_push("done6380", timeout=0.1))
+    await asyncio.sleep(0)
+    handler = client.transport.on.call_args[0][1]
+    body = _build_trade_result_push_body_6380_golden()
+    handler(CommandResult(command=CMD_TRADE_RESULT_PUSH, code=0, body=body[:240]))
+    event = await task
+    assert event is None
+
+
+async def test_wait_for_trade_push_timeout_returns_none_and_unregisters():
+    client = _TradeWaitClient()
+    client.transport.server_build = 6380
+    task = asyncio.create_task(client.wait_for_trade_push("done6380", timeout=0.1))
+    await asyncio.sleep(0)
+    handler = client.transport.on.call_args[0][1]
+    event = await task
+    assert event is None
+    client.transport.off.assert_called_once_with(CMD_TRADE_RESULT_PUSH, handler)
+    assert client._typed_trade_result_handlers == []
 
 
 class TestOnTradeTransaction6380:

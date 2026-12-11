@@ -120,7 +120,11 @@ class _OrderHelpersMixin:
         action_id: int = 0,
         type_flags: int = 0,
     ) -> TradeResult:
-        """Validate and submit an order through the low-level trade API."""
+        """Validate and submit an order through the low-level trade API.
+
+        cmd=12 ack alone does not prove execution on build 6380; check `ack_only` and reconcile via
+        pushes/fresh snapshot.
+        """
         validate_symbol_name(symbol)
         if trade_action in (TRADE_ACTION_DEAL, TRADE_ACTION_MARKET_DEAL, TRADE_ACTION_PENDING):
             validate_volume(volume)
@@ -164,7 +168,11 @@ class _OrderHelpersMixin:
         action_id: int = 0,
         type_flags: int = 0,
     ) -> TradeResult:
-        """Place a market buy order."""
+        """Place a market buy order.
+
+        cmd=12 ack alone does not prove execution on build 6380; check `ack_only` and reconcile via
+        pushes/fresh snapshot.
+        """
         return await self._place_order(
             trade_action=self._market_trade_action(),
             symbol=symbol,
@@ -196,7 +204,11 @@ class _OrderHelpersMixin:
         action_id: int = 0,
         type_flags: int = 0,
     ) -> TradeResult:
-        """Place a market sell order."""
+        """Place a market sell order.
+
+        cmd=12 ack alone does not prove execution on build 6380; check `ack_only` and reconcile via
+        pushes/fresh snapshot.
+        """
         return await self._place_order(
             trade_action=self._market_trade_action(),
             symbol=symbol,
@@ -228,7 +240,11 @@ class _OrderHelpersMixin:
         digits: int | None = None,
         magic: int = 0,
     ) -> TradeResult:
-        """Place a buy limit pending order."""
+        """Place a buy limit pending order.
+
+        cmd=12 ack alone does not prove execution on build 6380; check `ack_only` and reconcile via
+        pushes/fresh snapshot.
+        """
         return await self._place_order(
             trade_action=TRADE_ACTION_PENDING,
             symbol=symbol,
@@ -260,7 +276,11 @@ class _OrderHelpersMixin:
         digits: int | None = None,
         magic: int = 0,
     ) -> TradeResult:
-        """Place a sell limit pending order."""
+        """Place a sell limit pending order.
+
+        cmd=12 ack alone does not prove execution on build 6380; check `ack_only` and reconcile via
+        pushes/fresh snapshot.
+        """
         return await self._place_order(
             trade_action=TRADE_ACTION_PENDING,
             symbol=symbol,
@@ -292,7 +312,11 @@ class _OrderHelpersMixin:
         digits: int | None = None,
         magic: int = 0,
     ) -> TradeResult:
-        """Place a buy stop pending order."""
+        """Place a buy stop pending order.
+
+        cmd=12 ack alone does not prove execution on build 6380; check `ack_only` and reconcile via
+        pushes/fresh snapshot.
+        """
         return await self._place_order(
             trade_action=TRADE_ACTION_PENDING,
             symbol=symbol,
@@ -324,7 +348,11 @@ class _OrderHelpersMixin:
         digits: int | None = None,
         magic: int = 0,
     ) -> TradeResult:
-        """Place a sell stop pending order."""
+        """Place a sell stop pending order.
+
+        cmd=12 ack alone does not prove execution on build 6380; check `ack_only` and reconcile via
+        pushes/fresh snapshot.
+        """
         return await self._place_order(
             trade_action=TRADE_ACTION_PENDING,
             symbol=symbol,
@@ -358,6 +386,9 @@ class _OrderHelpersMixin:
         magic: int = 0,
     ) -> TradeResult:
         """Place a buy stop-limit pending order.
+
+        cmd=12 ack alone does not prove execution on build 6380; check `ack_only` and reconcile via
+        pushes/fresh snapshot.
 
         Args:
             symbol: Symbol to trade.
@@ -415,6 +446,9 @@ class _OrderHelpersMixin:
         magic: int = 0,
     ) -> TradeResult:
         """Place a sell stop-limit pending order.
+
+        cmd=12 ack alone does not prove execution on build 6380; check `ack_only` and reconcile via
+        pushes/fresh snapshot.
 
         Args:
             symbol: Symbol to trade.
@@ -476,6 +510,9 @@ class _OrderHelpersMixin:
         BUY positions are closed with SELL and vice versa. Raises ValidationError
         when the position or its direction cannot be determined or its symbol
         does not match.
+
+        cmd=12 ack alone does not prove execution on build 6380; check `ack_only` and reconcile via
+        pushes/fresh snapshot.
         """
         validate_symbol_name(symbol)
         validate_volume(volume)
@@ -537,6 +574,9 @@ class _OrderHelpersMixin:
 
         This closes position_id using the opposite position position_by.
         Both positions must be for the same symbol but in opposite directions.
+
+        cmd=12 ack alone does not prove execution on build 6380; check `ack_only` and reconcile via
+        pushes/fresh snapshot.
         """
         validate_symbol_name(symbol)
         d = self._resolve_digits(symbol, digits)
@@ -557,7 +597,11 @@ class _OrderHelpersMixin:
         sl: float = 0.0,
         tp: float = 0.0,
     ) -> TradeResult:
-        """Modify stop-loss and take-profit of an open position."""
+        """Modify stop-loss and take-profit of an open position.
+
+        cmd=12 ack alone does not prove execution on build 6380; check `ack_only` and reconcile via
+        pushes/fresh snapshot.
+        """
         validate_symbol_name(symbol)
         return await self.trade_request(
             trade_action=TRADE_ACTION_SLTP,
@@ -578,7 +622,11 @@ class _OrderHelpersMixin:
         time_type: int = ORDER_TIME_GTC,
         expiration: int = 0,
     ) -> TradeResult:
-        """Modify a pending order's price, SL, TP, or expiration."""
+        """Modify a pending order's price, SL, TP, or expiration.
+
+        cmd=12 ack alone does not prove execution on build 6380; check `ack_only` and reconcile via
+        pushes/fresh snapshot.
+        """
         validate_symbol_name(symbol)
         validate_price(price)
         return await self.trade_request(
@@ -593,7 +641,11 @@ class _OrderHelpersMixin:
         )
 
     async def cancel_pending_order(self, order: int) -> TradeResult:
-        """Cancel/remove a pending order."""
+        """Cancel/remove a pending order.
+
+        cmd=12 ack alone does not prove execution on build 6380; check `ack_only` and reconcile via
+        pushes/fresh snapshot.
+        """
         return await self.trade_request(
             trade_action=TRADE_ACTION_REMOVE,
             order=order,

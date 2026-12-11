@@ -6,8 +6,10 @@ retrieval, and order validation.
 
 from __future__ import annotations
 
+import asyncio
 import math
 import struct
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -26,6 +28,7 @@ from pymt5.constants import (
     CMD_GET_POSITIONS_ORDERS,
     CMD_GET_TRADE_HISTORY,
     CMD_TRADE_REQUEST,
+    CMD_TRADE_RESULT_PUSH,
     ORDER_FILLING_FOK,
     ORDER_TIME_GTC,
     ORDER_TIME_SPECIFIED,
@@ -77,6 +80,7 @@ from pymt5.types import (
 )
 
 if TYPE_CHECKING:
+    from pymt5.events import TradeResultEvent
     from pymt5.transport import MT5WebSocketTransport
     from pymt5.types import SymbolInfo
 
@@ -85,6 +89,13 @@ _MAX_UINT64 = 0xFFFFFFFFFFFFFFFF
 _STOP_LIMIT_ORDER_TYPES = frozenset({ORDER_TYPE_BUY_STOP_LIMIT, ORDER_TYPE_SELL_STOP_LIMIT})
 
 logger = get_logger("pymt5.client")
+
+_TRADE_PUSH_DONE_RETCODES = frozenset({0, TRADE_RETCODE_PLACED, TRADE_RETCODE_DONE, TRADE_RETCODE_DONE_PARTIAL})
+
+
+def _trade_push_matches(event: TradeResultEvent, comment: str) -> bool:
+    """Return True iff a flattened cmd=19 event matches ``comment`` with a DONE-family retcode."""
+    return event.comment == comment and event.retcode in _TRADE_PUSH_DONE_RETCODES
 
 
 class _TradingMixin:
@@ -130,6 +141,7 @@ class _TradingMixin:
         def _resolve_digits(self, symbol: str, digits: int | None) -> int: ...
         @staticmethod
         def _volume_to_lots(volume: float, precision: int = 8) -> int: ...
+        def on_trade_result_event(self, callback: Callable[[TradeResultEvent], Awaitable[None] | None]) -> Callable: ...
 
     async def get_positions_and_orders(self) -> dict[str, RecordList]:
         """Fetch the current open positions and pending orders.
@@ -151,6 +163,61 @@ class _TradingMixin:
         order_offset = 4 + len(positions) * pos_size
         orders = _parse_counted_records(body[order_offset:], ORDER_SCHEMA, ORDER_FIELD_NAMES)
         return {"positions": positions, "orders": orders}
+
+    @staticmethod
+    def reconcile_by_comment(snapshot: dict[str, RecordList], comment: str) -> list[Record]:
+        """Return snapshot records whose ``comment`` matches ``comment``.
+
+        Searches positions first, then orders, and returns all matches in
+        that order (``[]`` on a miss). Raises ``ValueError`` on an
+        empty/blank comment.
+
+        Warning: on build 6380 a same-session cmd=4 poll returns the login
+        snapshot, so polling ``get_positions_and_orders()`` in-session does
+        NOT verify execution -- pass a snapshot from a fresh session or use
+        pushes (see ``wait_for_trade_push``).
+        """
+        if not comment or not comment.strip():
+            raise ValueError("comment must be a non-empty string")
+        matches: list[Record] = []
+        for key in ("positions", "orders"):
+            for record in snapshot.get(key, []):
+                if record.get("comment") == comment:
+                    matches.append(record)
+        return matches
+
+    async def wait_for_trade_push(self, comment: str, timeout: float = 10.0) -> TradeResultEvent | None:
+        """Wait for a cmd=19 trade-result push matching ``comment``.
+
+        Resolves with the ``TradeResultEvent`` only when the flattened
+        result comment matches and the retcode is in the DONE family
+        (0, PLACED, DONE, DONE_PARTIAL); returns ``None`` on timeout.
+        Raises ``ValueError`` on an empty/blank comment. Cmd=10 pushes
+        carry no retcode and are never used here.
+
+        Warning: on build 6380 a same-session cmd=4 poll returns the login
+        snapshot, so polling ``get_positions_and_orders()`` in-session does
+        NOT verify execution -- pass a snapshot from a fresh session or use
+        pushes (this helper).
+        """
+        if not comment or not comment.strip():
+            raise ValueError("comment must be a non-empty string")
+        future: asyncio.Future[TradeResultEvent] = asyncio.get_running_loop().create_future()
+
+        def _callback(event: TradeResultEvent) -> None:
+            if _trade_push_matches(event, comment) and not future.done():
+                future.set_result(event)
+
+        handler = self.on_trade_result_event(_callback)
+        try:
+            return await asyncio.wait_for(future, timeout)
+        except TimeoutError:
+            return None
+        finally:
+            self.transport.off(CMD_TRADE_RESULT_PUSH, handler)
+            handlers = getattr(self, "_typed_trade_result_handlers", None)
+            if handlers is not None and _callback in handlers:
+                handlers.remove(_callback)
 
     async def get_trade_history(self, from_ts: int = 0, to_ts: int = 0) -> dict[str, RecordList]:
         """Fetch historical deals and orders for a timestamp range.
@@ -441,7 +508,8 @@ class _TradingMixin:
         should prefer the higher-level order helpers, which handle symbol metadata
         and volume conversion. If a sent request times out or is cancelled, its
         server-side result is unknown; reconcile orders, deals, and positions
-        before retrying.
+        before retrying. cmd=12 ack alone does not prove execution on build 6380; check `ack_only`
+        and reconcile via pushes/fresh snapshot.
 
         Args:
             action_id: Caller-defined request identifier.
@@ -550,6 +618,8 @@ class _TradingMixin:
         Raises:
             ValidationError: If the translated request fails trade-field validation.
 
+        cmd=12 ack alone does not prove execution on build 6380; check `ack_only` and reconcile via
+        pushes/fresh snapshot.
         """
         trade_action = int(request.get("action", 0) or 0)
         symbol = str(request.get("symbol", "") or "")
@@ -901,5 +971,8 @@ class _TradingMixin:
                 tr = TradeResult(retcode=retcode, description=desc, success=success)
         else:
             tr = TradeResult(retcode=retcode, description=desc, success=success)
+        tr.ack_only = success and tr.deal == 0 and tr.order == 0 and tr.volume == 0
+        if tr.ack_only:
+            logger.warning("cmd=12 ack carries no ids; execution unverified")
         logger.info("trade_request %s action=%d vol=%d -> %s", symbol, trade_action, volume, tr)
         return tr

@@ -41,6 +41,7 @@ from pymt5.constants import (
     TRADE_ACTION_REMOVE,
     TRADE_ACTION_SLTP,
     TRADE_RETCODE_DONE,
+    TRADE_RETCODE_DONE_PARTIAL,
     TRADE_RETCODE_INVALID,
     TRADE_RETCODE_INVALID_EXPIRATION,
     TRADE_RETCODE_INVALID_FILL,
@@ -50,6 +51,7 @@ from pymt5.constants import (
     TRADE_RETCODE_INVALID_VOLUME,
     TRADE_RETCODE_NO_MONEY,
     TRADE_RETCODE_PLACED,
+    TRADE_RETCODE_REJECT,
     TRADE_RETCODE_TRADE_DISABLED,
 )
 from pymt5.protocol import get_series_size
@@ -1710,6 +1712,135 @@ def test_parse_trade_response_short_body():
     assert result.retcode == TRADE_RETCODE_DONE
     assert result.success is True
     assert result.deal == 0  # not parsed from extended
+
+
+def test_parse_trade_response_zero_ack_extended():
+    """6380 zero-filled ack body (retcode=0, zero ids) is ack-only."""
+    client = _make_client()
+    body = _build_trade_response_body(retcode=0, deal=0, order=0, volume=0)
+    result = client._parse_trade_response(body, "EURUSD", TRADE_ACTION_DEAL, 100)
+    assert result.retcode == 0
+    assert result.success is True
+    assert result.deal == 0
+    assert result.order == 0
+    assert result.volume == 0
+    assert result.ack_only is True
+    assert "ack_only=True" in repr(result)
+
+
+def test_parse_trade_response_done_nonzero_not_ack_only():
+    """DONE body with explicit nonzero ids/volume is not ack-only."""
+    client = _make_client()
+    body = _build_trade_response_body(retcode=TRADE_RETCODE_DONE, deal=111, order=222, volume=100000000)
+    result = client._parse_trade_response(body, "EURUSD", TRADE_ACTION_DEAL, 100000000)
+    assert result.retcode == TRADE_RETCODE_DONE
+    assert result.success is True
+    assert result.deal == 111
+    assert result.order == 222
+    assert result.volume == 100000000
+    assert result.ack_only is False
+    assert "ack_only" not in repr(result)
+
+
+def test_parse_trade_response_empty_body_unchanged():
+    """Empty-body path is unchanged (not ack-only)."""
+    client = _make_client()
+    result = client._parse_trade_response(b"", "EURUSD", TRADE_ACTION_DEAL, 100)
+    assert result.retcode == -1
+    assert result.success is False
+    assert result.deal == 0
+    assert result.order == 0
+    assert result.volume == 0
+    assert result.ack_only is False
+
+
+def test_parse_trade_response_retcode_only_done_ack_only():
+    """4-byte DONE body (retcode-only path) is ack-only."""
+    client = _make_client()
+    body = struct.pack("<I", TRADE_RETCODE_DONE)
+    result = client._parse_trade_response(body, "EURUSD", TRADE_ACTION_DEAL, 100)
+    assert result.retcode == TRADE_RETCODE_DONE
+    assert result.success is True
+    assert result.ack_only is True
+
+
+def test_parse_trade_response_parse_failure_fallback_ack_only(monkeypatch):
+    """Extended-parse failure fallback success is ack-only."""
+    client = _make_client()
+
+    def _boom(*args, **kwargs):
+        raise ValueError("forced parse failure")
+
+    monkeypatch.setattr("pymt5._trading.SeriesCodec.parse", _boom)
+    resp_size = get_series_size(TRADE_RESPONSE_SCHEMA)
+    body = struct.pack("<I", TRADE_RETCODE_DONE) + b"\x00" * (resp_size - 4)
+    result = client._parse_trade_response(body, "EURUSD", TRADE_ACTION_DEAL, 100)
+    assert result.retcode == TRADE_RETCODE_DONE
+    assert result.success is True
+    assert result.ack_only is True
+
+
+def test_parse_trade_response_reject_zero_not_ack_only():
+    """Reject retcode with zero body is not ack-only."""
+    client = _make_client()
+    body = _build_trade_response_body(retcode=TRADE_RETCODE_REJECT, deal=0, order=0, volume=0)
+    result = client._parse_trade_response(body, "EURUSD", TRADE_ACTION_DEAL, 100)
+    assert result.retcode == TRADE_RETCODE_REJECT
+    assert result.success is False
+    assert result.ack_only is False
+
+
+def test_parse_trade_response_partial_nonzero_not_ack_only():
+    """DONE_PARTIAL with nonzero id is not ack-only."""
+    client = _make_client()
+    body = _build_trade_response_body(retcode=TRADE_RETCODE_DONE_PARTIAL, deal=111, order=0, volume=0)
+    result = client._parse_trade_response(body, "EURUSD", TRADE_ACTION_DEAL, 100)
+    assert result.retcode == TRADE_RETCODE_DONE_PARTIAL
+    assert result.success is True
+    assert result.ack_only is False
+
+
+def test_parse_trade_response_ack_only_logs_warning(caplog):
+    """Zero-ack body logs the unverified-ack warning; nonzero DONE does not."""
+    client = _make_client()
+    caplog.set_level("WARNING", logger="pymt5.client")
+    zero_body = _build_trade_response_body(retcode=0, deal=0, order=0, volume=0)
+    client._parse_trade_response(zero_body, "EURUSD", TRADE_ACTION_DEAL, 100)
+    assert "cmd=12 ack carries no ids; execution unverified" in caplog.text
+    caplog.clear()
+    nonzero_body = _build_trade_response_body(retcode=TRADE_RETCODE_DONE, deal=111, order=222, volume=100000000)
+    client._parse_trade_response(nonzero_body, "EURUSD", TRADE_ACTION_DEAL, 100)
+    assert "cmd=12 ack carries no ids; execution unverified" not in caplog.text
+
+
+def test_reconcile_by_comment_returns_all_matches_positions_then_orders():
+    """reconcile_by_comment returns all matches, positions before orders."""
+    client = _make_client()
+    position = {"comment": "tag1", "position_id": 1}
+    other_position = {"comment": "other", "position_id": 2}
+    order = {"comment": "tag1", "order": 3}
+    second_order = {"comment": "tag1", "order": 4}
+    snapshot = {"positions": [position, other_position], "orders": [order, second_order]}
+    result = client.reconcile_by_comment(snapshot, "tag1")
+    assert result == [position, order, second_order]
+
+
+def test_reconcile_by_comment_miss_returns_empty_list():
+    """reconcile_by_comment returns [] (not None) on a miss."""
+    client = _make_client()
+    snapshot = {"positions": [{"comment": "other"}], "orders": [{"comment": "nope"}]}
+    result = client.reconcile_by_comment(snapshot, "tag1")
+    assert result == []
+
+
+def test_reconcile_by_comment_blank_raises():
+    """reconcile_by_comment raises ValueError on empty/blank comments."""
+    client = _make_client()
+    snapshot = {"positions": [{"comment": ""}], "orders": []}
+    with pytest.raises(ValueError):
+        client.reconcile_by_comment(snapshot, "")
+    with pytest.raises(ValueError):
+        client.reconcile_by_comment(snapshot, "   ")
 
 
 # =====================================================================

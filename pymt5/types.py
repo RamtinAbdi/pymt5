@@ -37,6 +37,7 @@ class TradeResult:
     ask: float = 0.0
     comment: str = ""
     request_id: int = 0
+    ack_only: bool = False
 
     def __repr__(self) -> str:
         """Return a compact representation with nonzero trade identifiers."""
@@ -47,6 +48,8 @@ class TradeResult:
             parts.append(f"order={self.order}")
         if self.price:
             parts.append(f"price={self.price}")
+        if self.ack_only:
+            parts.append(f"ack_only={self.ack_only}")
         return f"TradeResult({', '.join(parts)})"
 
 
