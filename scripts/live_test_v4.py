@@ -43,7 +43,7 @@ async def main():
         password=PASSWORD,
         url="web.metatrader.app",
     )
-    log.info("Login OK: session=%s, has_token=%s, token_len=%d", session_id, bool(token_hex), len(token_hex))
+    log.info("Login OK: has_token=%s, token_len=%d", bool(token_hex), len(token_hex))
 
     # No sleep needed - transport recv_loop auto-discards unsolicited pushes (cmd=15)
 

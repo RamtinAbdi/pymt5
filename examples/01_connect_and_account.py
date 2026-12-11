@@ -34,7 +34,7 @@ async def main():
     async with MT5WebClient(uri=SERVER, timeout=30) as client:
         # --- Login ---
         token, session = await client.login(login=LOGIN, password=PASSWORD)
-        log.info(f"Logged in  session={session}")
+        log.info("Logged in")
 
         # --- Load Symbols ---
         symbols = await client.load_symbols()
