@@ -610,9 +610,7 @@ class TestOrderManagerHardening:
     def test_retcode_zero_tracked_order_no_state_transition(self) -> None:
         mgr = OrderManager()
         mgr.track_order(42, "EURUSD", ORDER_TYPE_BUY, 1.0, 1.1)
-        updated = mgr.update_from_trade_result(
-            {"order": 42, "retcode": 0, "price": 1.105, "comment": "ack evidence"}
-        )
+        updated = mgr.update_from_trade_result({"order": 42, "retcode": 0, "price": 1.105, "comment": "ack evidence"})
         assert updated is not None
         assert updated.state == OrderState.PENDING
         assert updated.fill_price == pytest.approx(1.105)
@@ -641,9 +639,7 @@ class TestOrderManagerHardening:
         )
         mgr.update_from_push({"order": 601, "order_state": 4})
         mgr.update_from_push({"order": 600, "order_state": 3, "volume_current": 0.5, "comment": "second-push"})
-        mgr.update_from_trade_result(
-            {"order": 600, "retcode": TRADE_RETCODE_DONE, "price": 1.12, "comment": "third"}
-        )
+        mgr.update_from_trade_result({"order": 600, "retcode": TRADE_RETCODE_DONE, "price": 1.12, "comment": "third"})
         order = mgr.track_order(600, "EURUSD", ORDER_TYPE_BUY, 1.0, 1.1)
         assert events == [
             (600, OrderState.PENDING, OrderState.PARTIALLY_FILLED),
@@ -663,9 +659,7 @@ class TestOrderManagerHardening:
         for i in range(255):
             mgr.update_from_trade_result({"order": 1000 + i, "retcode": TRADE_RETCODE_PLACED})
         assert len(mgr._event_buffer) == 256
-        mgr.update_from_trade_result(
-            {"order": 701, "retcode": TRADE_RETCODE_DONE, "price": 1.12, "comment": "kept"}
-        )
+        mgr.update_from_trade_result({"order": 701, "retcode": TRADE_RETCODE_DONE, "price": 1.12, "comment": "kept"})
         assert len(mgr._event_buffer) == 256
         evicted = mgr.track_order(700, "EURUSD", ORDER_TYPE_BUY, 1.0, 1.1)
         assert evicted.state == OrderState.PENDING
@@ -804,6 +798,72 @@ class TestOrderManagerHardening:
         assert order.filled_volume == pytest.approx(0.75)
         assert order.fill_price == pytest.approx(1.115)
         assert mgr.get_order(9999) is None
+
+    def test_terminal_retrack_preserves_state_and_history_updates_descriptive(self) -> None:
+        mgr = OrderManager()
+        order = mgr.track_order(
+            950, "EURUSD", ORDER_TYPE_BUY, 1.0, 1.1, sl=1.09, tp=1.13, comment="orig", raw={"keep": 1}
+        )
+        mgr.update_from_trade_result({"order": 950, "retcode": TRADE_RETCODE_DONE, "price": 1.105, "comment": "filled"})
+        assert order.state == OrderState.FILLED
+        assert order.filled_volume == pytest.approx(1.0)
+        assert order.fill_price == pytest.approx(1.105)
+
+        retracked = mgr.track_order(
+            950,
+            "GBPUSD",
+            ORDER_TYPE_SELL,
+            2.0,
+            1.25,
+            sl=1.20,
+            tp=1.30,
+            comment="retracked",
+            raw={"extra": 2},
+        )
+        assert retracked is order
+        assert retracked.order_id == 950
+        assert retracked.symbol == "GBPUSD"
+        assert retracked.order_type == ORDER_TYPE_SELL
+        assert retracked.volume == pytest.approx(2.0)
+        assert retracked.price == pytest.approx(1.25)
+        assert retracked.state == OrderState.FILLED
+        assert retracked.filled_volume == pytest.approx(1.0)
+        assert retracked.fill_price == pytest.approx(1.105)
+        assert retracked.sl == pytest.approx(1.20)
+        assert retracked.tp == pytest.approx(1.30)
+        assert retracked.comment == "retracked"
+        assert retracked.raw["keep"] == 1
+        assert retracked.raw["extra"] == 2
+
+        again = mgr.track_order(950, "USDJPY", ORDER_TYPE_BUY, 0.5, 150.0)
+        assert again is order
+        assert again.symbol == "USDJPY"
+        assert again.state == OrderState.FILLED
+        assert again.filled_volume == pytest.approx(1.0)
+        assert again.fill_price == pytest.approx(1.105)
+        assert again.sl == pytest.approx(0.0)
+        assert again.tp == pytest.approx(0.0)
+        assert again.comment == ""
+        assert again.raw["keep"] == 1
+
+    def test_retcode_zero_untracked_buffers_and_replays_without_transition(self) -> None:
+        mgr = OrderManager()
+        assert mgr.update_from_trade_result({"order": 0, "retcode": 0, "price": 1.1, "comment": "ack"}) is None
+        assert mgr.update_from_trade_result({"retcode": 0, "price": 1.1}) is None
+        assert len(mgr._event_buffer) == 0
+
+        assert (
+            mgr.update_from_trade_result({"order": 940, "retcode": 0, "price": 1.106, "comment": "zero evidence"})
+            is None
+        )
+        order = mgr.track_order(940, "EURUSD", ORDER_TYPE_BUY, 1.0, 1.1)
+        assert order.state == OrderState.PENDING
+        assert order.fill_price == pytest.approx(1.106)
+        assert order.comment == "zero evidence"
+        assert order.raw["retcode"] == 0
+        assert order.raw["price"] == pytest.approx(1.106)
+        assert order.raw["comment"] == "zero evidence"
+        assert len(mgr._event_buffer) == 0
 
 
 # =====================================================================

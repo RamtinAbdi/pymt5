@@ -144,20 +144,35 @@ class OrderManager:
     ) -> TrackedOrder:
         """Begin tracking a new order.
 
-        If an order with the same *order_id* already exists, it is replaced.
+        If an order with the same *order_id* already exists, it is replaced,
+        unless the existing order is terminal: then the existing object is
+        mutated in place (descriptive fields overwritten, ``raw`` merged)
+        preserving its terminal state and fill history.
         """
-        order = TrackedOrder(
-            order_id=order_id,
-            symbol=symbol,
-            order_type=order_type,
-            volume=volume,
-            price=price,
-            sl=float(kwargs.get("sl", 0.0)),
-            tp=float(kwargs.get("tp", 0.0)),
-            comment=str(kwargs.get("comment", "")),
-            raw=dict(kwargs.get("raw", {})),
-        )
-        self._orders[order_id] = order
+        existing = self._orders.get(order_id)
+        if existing is not None and existing.state in _TERMINAL_STATES:
+            order = existing
+            order.symbol = symbol
+            order.order_type = order_type
+            order.volume = volume
+            order.price = price
+            order.sl = float(kwargs.get("sl", 0.0))
+            order.tp = float(kwargs.get("tp", 0.0))
+            order.comment = str(kwargs.get("comment", ""))
+            order.raw.update(dict(kwargs.get("raw", {})))
+        else:
+            order = TrackedOrder(
+                order_id=order_id,
+                symbol=symbol,
+                order_type=order_type,
+                volume=volume,
+                price=price,
+                sl=float(kwargs.get("sl", 0.0)),
+                tp=float(kwargs.get("tp", 0.0)),
+                comment=str(kwargs.get("comment", "")),
+                raw=dict(kwargs.get("raw", {})),
+            )
+            self._orders[order_id] = order
         logger.debug("tracking order %d %s vol=%.4f price=%.5f", order_id, symbol, volume, price)
         if self._replaying:
             return order
