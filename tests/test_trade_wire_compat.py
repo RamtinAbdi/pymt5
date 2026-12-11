@@ -10,10 +10,12 @@ from pymt5 import TRADE_ACTION_MARKET_DEAL, MT5WebClient
 from pymt5.constants import (
     CMD_TRADE_REQUEST,
     ORDER_FILLING_FOK,
+    ORDER_FILLING_IOC,
     ORDER_FILLING_RETURN,
     ORDER_TYPE_BUY,
     ORDER_TYPE_BUY_LIMIT,
     ORDER_TYPE_SELL,
+    ORDER_TYPE_SELL_LIMIT,
     TRADE_ACTION_DEAL,
     TRADE_ACTION_MODIFY,
     TRADE_ACTION_PENDING,
@@ -270,6 +272,18 @@ async def test_close_and_other_actions(profile: str, action: int, shift: int) ->
     assert struct.unpack_from("<Q", payload, 216 + shift)[0] == 54321
     await client.buy_limit("EURUSD", 0.1, 1.1)
     assert struct.unpack_from("<I", payload_for(client), 4)[0] == TRADE_ACTION_PENDING
+    client.get_orders = AsyncMock(
+        return_value=[
+            {
+                "trade_order": 1234,
+                "trade_symbol": "EURUSD",
+                "order_type": ORDER_TYPE_BUY_LIMIT,
+                "type_filling": ORDER_FILLING_RETURN,
+                "volume_current": 1000000,
+                "digits": 2,
+            }
+        ]
+    )
     await client.cancel_pending_order(1234)
     assert struct.unpack_from("<I", payload_for(client), 4)[0] == TRADE_ACTION_REMOVE
     await client.modify_pending_order("EURUSD", 1234, 1.1)
@@ -421,29 +435,72 @@ async def test_buy_limit_explicit_fok_payload_at_96() -> None:
 
 
 async def test_cancel_pending_order_payload_complete_offsets() -> None:
-    # Characterization (pre-Step 4): cancel sends only the ticket; digits,
-    # trade_type, filling and volume are all zeroed trade_request defaults.
+    # Step 4: REMOVE carries symbol/digits/trade_type/filling/volume resolved
+    # from the live get_orders() record (volume_current unrescaled).
     client = make_client()
+    client.get_orders = AsyncMock(
+        return_value=[
+            {
+                "trade_order": 1234,
+                "trade_symbol": "EURUSD",
+                "order_type": ORDER_TYPE_BUY_LIMIT,
+                "type_filling": ORDER_FILLING_RETURN,
+                "volume_current": 1000000,
+                "digits": 2,
+            }
+        ]
+    )
     await client.cancel_pending_order(1234)
     payload = payload_for(client)
     assert struct.unpack_from("<I", payload, 4)[0] == TRADE_ACTION_REMOVE
-    assert payload[8:72] == b"\0" * 64
-    assert struct.unpack_from("<Q", payload, 72)[0] == 0
-    assert struct.unpack_from("<I", payload, 80)[0] == 0
+    assert payload[8:72] == "EURUSD".encode("utf-16-le").ljust(64, b"\0")
+    assert struct.unpack_from("<Q", payload, 72)[0] == 1000000
+    assert struct.unpack_from("<I", payload, 80)[0] == 2
     assert struct.unpack_from("<Q", payload, 84)[0] == 1234
-    assert struct.unpack_from("<I", payload, 92)[0] == 0
-    assert struct.unpack_from("<I", payload, 96)[0] == 0
+    assert struct.unpack_from("<I", payload, 92)[0] == ORDER_TYPE_BUY_LIMIT
+    assert struct.unpack_from("<I", payload, 96)[0] == ORDER_FILLING_RETURN
+    client.get_orders.assert_awaited_once()
 
 
 async def test_modify_pending_order_payload_complete_offsets() -> None:
-    # Characterization (pre-Step 4): modify sends no digits/trade_type/
-    # filling/volume (all zeroed trade_request defaults).
+    # Step 4: MODIFY carries digits/trade_type/filling/volume resolved from
+    # the live get_orders() record (volume_current unrescaled).
     client = make_client()
+    client.get_orders = AsyncMock(
+        return_value=[
+            {
+                "trade_order": 1234,
+                "trade_symbol": "EURUSD",
+                "order_type": ORDER_TYPE_SELL_LIMIT,
+                "type_filling": ORDER_FILLING_IOC,
+                "volume_current": 7654321,
+                "digits": 3,
+            }
+        ]
+    )
     await client.modify_pending_order("EURUSD", 1234, 1.1)
     payload = payload_for(client)
     assert struct.unpack_from("<I", payload, 4)[0] == TRADE_ACTION_MODIFY
-    assert struct.unpack_from("<Q", payload, 72)[0] == 0
-    assert struct.unpack_from("<I", payload, 80)[0] == 0
+    assert struct.unpack_from("<Q", payload, 72)[0] == 7654321
+    assert struct.unpack_from("<I", payload, 80)[0] == 3
     assert struct.unpack_from("<Q", payload, 84)[0] == 1234
-    assert struct.unpack_from("<I", payload, 92)[0] == 0
-    assert struct.unpack_from("<I", payload, 96)[0] == 0
+    assert struct.unpack_from("<I", payload, 92)[0] == ORDER_TYPE_SELL_LIMIT
+    assert struct.unpack_from("<I", payload, 96)[0] == ORDER_FILLING_IOC
+    assert struct.unpack_from("<d", payload, 112)[0] == pytest.approx(1.1)
+    client.get_orders.assert_awaited_once()
+
+
+async def test_pending_payload_auto_6380_build_6090_reserve_248(make_build_client) -> None:
+    # Plan 005 interaction: auto/build_6090 payload length 248 with the
+    # 12-byte reserve; offsets 80/92/96 stay pre-reserve (profile-invariant).
+    client = make_build_client(server_build=6380)
+    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_TRADE_REQUEST, code=0, body=b""))
+    client._full_symbols["EURUSD"] = {"filling_mode": 3}
+    await client.buy_limit("EURUSD", 0.01, 1.1)
+    payload = payload_for(client)
+    assert len(payload) == 248
+    assert struct.unpack_from("<I", payload, 4)[0] == TRADE_ACTION_PENDING
+    assert struct.unpack_from("<I", payload, 80)[0] == 5
+    assert struct.unpack_from("<I", payload, 92)[0] == ORDER_TYPE_BUY_LIMIT
+    assert struct.unpack_from("<I", payload, 96)[0] == ORDER_FILLING_RETURN
+    assert payload[152:164] == b"\0" * 12

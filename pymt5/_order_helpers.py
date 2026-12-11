@@ -96,6 +96,7 @@ class _OrderHelpersMixin:
             time_expiration: int = ...,
         ) -> TradeResult: ...
         async def get_positions(self) -> RecordList: ...
+        async def get_orders(self) -> RecordList: ...
         def _effective_trade_protocol(self) -> str: ...
 
     def _resolve_digits(self, symbol: str, digits: int | None) -> int:
@@ -655,6 +656,17 @@ class _OrderHelpersMixin:
             price_tp=tp,
         )
 
+    async def _fetch_live_order_record(self, order: int) -> Record:
+        """Fetch the live pending-order record for ``order`` or raise ValidationError."""
+        try:
+            orders = await self.get_orders()
+        except Exception as exc:
+            raise ValidationError(f"unable to query orders for order={order}") from exc
+        for item in orders:
+            if int(item.get("trade_order", 0) or 0) == int(order):
+                return item
+        raise ValidationError(f"pending order {order} not found in open orders")
+
     async def modify_pending_order(
         self,
         symbol: str,
@@ -665,18 +677,50 @@ class _OrderHelpersMixin:
         tp: float = 0.0,
         time_type: int = ORDER_TIME_GTC,
         expiration: int = 0,
+        digits: int | None = None,
+        filling: int | None = None,
+        trade_type: int | None = None,
     ) -> TradeResult:
         """Modify a pending order's price, SL, TP, or expiration.
 
-        cmd=12 ack alone does not prove execution on build 6380; check `ack_only` and reconcile via
-        pushes/fresh snapshot.
+        retcode 0 with zero ids (ack_only) does not prove execution — verify by fresh-session snapshot or
+        comment-tagged push
         """
         validate_symbol_name(symbol)
         validate_price(price)
+        live = await self._fetch_live_order_record(order)
+        live_symbol = live.get("trade_symbol")
+        if live_symbol is not None and live_symbol != symbol:
+            raise ValidationError(
+                f"symbol mismatch for order={order}: requested {symbol!r}, live order has {live_symbol!r}"
+            )
+        if digits is not None:
+            resolved_digits = digits
+        elif live.get("digits") is not None:
+            resolved_digits = live["digits"]
+        else:
+            resolved_digits = self._resolve_digits(symbol, None)
+        if trade_type is not None:
+            resolved_trade_type = trade_type
+        elif live.get("order_type") is not None:
+            resolved_trade_type = live["order_type"]
+        else:
+            resolved_trade_type = 0
+        if filling is not None:
+            resolved_filling = filling
+        elif live.get("type_filling") is not None:
+            resolved_filling = live["type_filling"]
+        else:
+            resolved_filling = self._resolve_filling(symbol, None)
+        live_volume = live.get("volume_current")
         return await self.trade_request(
             trade_action=TRADE_ACTION_MODIFY,
             symbol=symbol,
+            volume=live_volume if live_volume is not None else 0,
+            digits=resolved_digits,
             order=order,
+            trade_type=resolved_trade_type,
+            type_filling=resolved_filling,
             price_order=price,
             price_sl=sl,
             price_tp=tp,
@@ -684,13 +728,54 @@ class _OrderHelpersMixin:
             time_expiration=expiration,
         )
 
-    async def cancel_pending_order(self, order: int) -> TradeResult:
+    async def cancel_pending_order(
+        self,
+        order: int,
+        *,
+        symbol: str | None = None,
+        digits: int | None = None,
+        filling: int | None = None,
+        trade_type: int | None = None,
+    ) -> TradeResult:
         """Cancel/remove a pending order.
 
-        cmd=12 ack alone does not prove execution on build 6380; check `ack_only` and reconcile via
-        pushes/fresh snapshot.
+        retcode 0 with zero ids (ack_only) does not prove execution — verify by fresh-session snapshot or
+        comment-tagged push
         """
+        if symbol is not None:
+            validate_symbol_name(symbol)
+        live = await self._fetch_live_order_record(order)
+        live_symbol = live.get("trade_symbol")
+        if symbol is not None and live_symbol is not None and live_symbol != symbol:
+            raise ValidationError(
+                f"symbol mismatch for order={order}: requested {symbol!r}, live order has {live_symbol!r}"
+            )
+        resolved_symbol = symbol if symbol is not None else (live_symbol if live_symbol is not None else "")
+        if digits is not None:
+            resolved_digits = digits
+        elif live.get("digits") is not None:
+            resolved_digits = live["digits"]
+        else:
+            resolved_digits = self._resolve_digits(resolved_symbol, None)
+        if trade_type is not None:
+            resolved_trade_type = trade_type
+        elif live.get("order_type") is not None:
+            resolved_trade_type = live["order_type"]
+        else:
+            resolved_trade_type = ORDER_TYPE_BUY_LIMIT
+        if filling is not None:
+            resolved_filling = filling
+        elif live.get("type_filling") is not None:
+            resolved_filling = live["type_filling"]
+        else:
+            resolved_filling = self._resolve_filling(resolved_symbol, None)
+        live_volume = live.get("volume_current")
         return await self.trade_request(
             trade_action=TRADE_ACTION_REMOVE,
+            symbol=resolved_symbol,
+            volume=live_volume if live_volume is not None else 1000000,
+            digits=resolved_digits,
             order=order,
+            trade_type=resolved_trade_type,
+            type_filling=resolved_filling,
         )

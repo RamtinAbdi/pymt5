@@ -58,6 +58,7 @@ from pymt5.constants import (
     TRADE_RETCODE_REJECT,
     TRADE_RETCODE_TRADE_DISABLED,
 )
+from pymt5.exceptions import ValidationError
 from pymt5.protocol import get_series_size
 from pymt5.schemas import (
     DEAL_FIELD_NAMES,
@@ -2150,6 +2151,7 @@ async def test_modify_position_sltp():
 async def test_modify_pending_order():
     """Test modify_pending_order sends a MODIFY trade request."""
     client = _make_client()
+    client.get_orders = AsyncMock(return_value=[_live_order_record()])
     resp_body = _build_trade_response_body(retcode=TRADE_RETCODE_DONE)
     client.transport.send_command = AsyncMock(
         return_value=CommandResult(command=CMD_TRADE_REQUEST, code=0, body=resp_body)
@@ -2166,6 +2168,7 @@ async def test_modify_pending_order():
 async def test_cancel_pending_order():
     """Test cancel_pending_order sends a REMOVE trade request."""
     client = _make_client()
+    client.get_orders = AsyncMock(return_value=[_live_order_record()])
     resp_body = _build_trade_response_body(retcode=TRADE_RETCODE_DONE)
     client.transport.send_command = AsyncMock(
         return_value=CommandResult(command=CMD_TRADE_REQUEST, code=0, body=resp_body)
@@ -2930,3 +2933,153 @@ def test_resolve_filling_bare_trading_mixin_without_full_symbols():
     # the combined client); invoke it unbound on the bare instance to prove
     # the getattr guard falls back to RETURN without AttributeError.
     assert _OrderHelpersMixin._resolve_filling(obj, "EURUSD", None) == ORDER_FILLING_RETURN
+
+
+# =====================================================================
+# Plan 008 Step 4: cancel/modify live-record resolution
+# =====================================================================
+
+
+def _live_order_record(**overrides):
+    record = {
+        "trade_order": 99999,
+        "trade_symbol": "EURUSD",
+        "order_type": ORDER_TYPE_BUY_LIMIT,
+        "type_filling": ORDER_FILLING_RETURN,
+        "volume_current": 1000000,
+        "digits": 2,
+    }
+    record.update(overrides)
+    return record
+
+
+async def test_cancel_pending_order_uses_live_record_fields():
+    client = _make_client()
+    client.get_orders = AsyncMock(return_value=[_live_order_record(volume_current=1234567)])
+    mock = _capture_trade_request(client)
+    await client.cancel_pending_order(99999)
+    kwargs = mock.call_args.kwargs
+    assert kwargs["trade_action"] == TRADE_ACTION_REMOVE
+    assert kwargs["symbol"] == "EURUSD"
+    assert kwargs["digits"] == 2
+    assert kwargs["trade_type"] == ORDER_TYPE_BUY_LIMIT
+    assert kwargs["type_filling"] == ORDER_FILLING_RETURN
+    assert kwargs["volume"] == 1234567
+    assert kwargs["order"] == 99999
+    client.get_orders.assert_awaited_once()
+
+
+async def test_modify_pending_order_uses_live_record_fields():
+    client = _make_client()
+    client.get_orders = AsyncMock(
+        return_value=[
+            _live_order_record(
+                order_type=ORDER_TYPE_BUY_STOP_LIMIT,
+                type_filling=ORDER_FILLING_IOC,
+                volume_current=7654321,
+                digits=4,
+            )
+        ]
+    )
+    mock = _capture_trade_request(client)
+    await client.modify_pending_order("EURUSD", order=99999, price=1.09)
+    kwargs = mock.call_args.kwargs
+    assert kwargs["trade_action"] == TRADE_ACTION_MODIFY
+    assert kwargs["digits"] == 4
+    assert kwargs["trade_type"] == ORDER_TYPE_BUY_STOP_LIMIT
+    assert kwargs["type_filling"] == ORDER_FILLING_IOC
+    assert kwargs["volume"] == 7654321
+    assert kwargs["price_order"] == 1.09
+    client.get_orders.assert_awaited_once()
+
+
+async def test_cancel_pending_order_explicit_args_win_over_live_record():
+    client = _make_client()
+    client.get_orders = AsyncMock(return_value=[_live_order_record()])
+    mock = _capture_trade_request(client)
+    await client.cancel_pending_order(
+        99999,
+        symbol="EURUSD",
+        digits=5,
+        filling=ORDER_FILLING_FOK,
+        trade_type=ORDER_TYPE_SELL_STOP_LIMIT,
+    )
+    kwargs = mock.call_args.kwargs
+    assert kwargs["symbol"] == "EURUSD"
+    assert kwargs["digits"] == 5
+    assert kwargs["type_filling"] == ORDER_FILLING_FOK
+    assert kwargs["trade_type"] == ORDER_TYPE_SELL_STOP_LIMIT
+    assert kwargs["volume"] == 1000000
+
+
+async def test_modify_pending_order_live_zero_fields_count_as_supplied():
+    client = _make_client()
+    client._full_symbols = {"EURUSD": {"filling_mode": 3}}
+    client.get_orders = AsyncMock(
+        return_value=[_live_order_record(order_type=0, type_filling=0, volume_current=0, digits=0)]
+    )
+    mock = _capture_trade_request(client)
+    await client.modify_pending_order("EURUSD", order=99999, price=1.09)
+    kwargs = mock.call_args.kwargs
+    assert kwargs["digits"] == 0
+    assert kwargs["trade_type"] == 0
+    assert kwargs["type_filling"] == 0
+    assert kwargs["volume"] == 0
+
+
+async def test_modify_pending_order_live_symbol_mismatch_rejected():
+    client = _make_client()
+    client.get_orders = AsyncMock(return_value=[_live_order_record(trade_symbol="GBPUSD")])
+    mock = _capture_trade_request(client)
+    with pytest.raises(ValidationError, match="symbol mismatch"):
+        await client.modify_pending_order("EURUSD", order=99999, price=1.09)
+    mock.assert_not_awaited()
+    client.get_orders.assert_awaited_once()
+
+
+async def test_cancel_pending_order_explicit_symbol_validated_before_fetch():
+    client = _make_client()
+    client.get_orders = AsyncMock(return_value=[_live_order_record()])
+    mock = _capture_trade_request(client)
+    with pytest.raises(ValidationError):
+        await client.cancel_pending_order(99999, symbol="")
+    client.get_orders.assert_not_awaited()
+    mock.assert_not_awaited()
+
+
+async def test_cancel_pending_order_ticket_not_found_sends_nothing():
+    client = _make_client()
+    client.get_orders = AsyncMock(return_value=[_live_order_record(trade_order=11111)])
+    mock = _capture_trade_request(client)
+    with pytest.raises(ValidationError, match="not found"):
+        await client.cancel_pending_order(99999)
+    mock.assert_not_awaited()
+
+
+async def test_modify_pending_order_ticket_not_found_sends_nothing():
+    client = _make_client()
+    client.get_orders = AsyncMock(return_value=[])
+    mock = _capture_trade_request(client)
+    with pytest.raises(ValidationError, match="not found"):
+        await client.modify_pending_order("EURUSD", order=99999, price=1.09)
+    mock.assert_not_awaited()
+
+
+async def test_cancel_pending_order_fetch_error_wrapped_and_sends_nothing():
+    client = _make_client()
+    client.get_orders = AsyncMock(side_effect=RuntimeError("boom"))
+    mock = _capture_trade_request(client)
+    with pytest.raises(ValidationError) as excinfo:
+        await client.cancel_pending_order(99999)
+    assert isinstance(excinfo.value.__cause__, RuntimeError)
+    mock.assert_not_awaited()
+
+
+async def test_modify_pending_order_fetch_error_wrapped_and_sends_nothing():
+    client = _make_client()
+    client.get_orders = AsyncMock(side_effect=RuntimeError("boom"))
+    mock = _capture_trade_request(client)
+    with pytest.raises(ValidationError) as excinfo:
+        await client.modify_pending_order("EURUSD", order=99999, price=1.09)
+    assert isinstance(excinfo.value.__cause__, RuntimeError)
+    mock.assert_not_awaited()
