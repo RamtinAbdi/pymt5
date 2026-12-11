@@ -69,7 +69,13 @@ async def main():
             update_type = data.get("update_type")
             if update_type == 2:
                 bi = data.get("balance_info", {})
-                log.info(f"  [TRANSACTION #{n}] Balance update: balance={bi.get('balance', 0):.2f}")
+                if "balance" in bi:
+                    log.info(f"  [TRANSACTION #{n}] Balance update: balance={bi['balance']:.2f}")
+                wire_parts = " ".join(
+                    f"wire_field_{i}={bi[f'wire_field_{i}']}" for i in range(1, 6) if f"wire_field_{i}" in bi
+                )
+                if wire_parts:
+                    log.info(f"  [TRANSACTION #{n}] Balance update: {wire_parts}")
             else:
                 order = data.get("order")
                 if order is not None:
@@ -108,8 +114,12 @@ async def main():
             if n <= 3:
                 for d in details[:2]:
                     name = d.get("symbol", f"id:{d['symbol_id']}")
-                    log.info(f"  [DETAILS #{n}] {name} bid={d.get('bid', 0)} "
-                             f"delta={d.get('delta', 0):.4f} theta={d.get('theta', 0):.4f}")
+                    greek_parts = ""
+                    if "delta" in d:
+                        greek_parts += f" delta={d['delta']:.4f}"
+                    if "theta" in d:
+                        greek_parts += f" theta={d['theta']:.4f}"
+                    log.info(f"  [DETAILS #{n}] {name} bid={d.get('bid', 0)}{greek_parts}")
 
         client.on_symbol_details(on_details)
 

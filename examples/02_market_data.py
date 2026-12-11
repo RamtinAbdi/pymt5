@@ -18,7 +18,16 @@ import time
 os.environ.setdefault("NO_PROXY", "*")
 os.environ.setdefault("no_proxy", "*")
 
-from pymt5 import MT5WebClient, PERIOD_M1, PERIOD_H1, PERIOD_D1, AuthenticationError, MT5ConnectionError, PyMT5Error
+from pymt5 import (
+    MT5WebClient,
+    PERIOD_M1,
+    PERIOD_H1,
+    PERIOD_D1,
+    AuthenticationError,
+    MT5ConnectionError,
+    ProtocolError,
+    PyMT5Error,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("example02")
@@ -57,16 +66,22 @@ async def main():
 
         # --- Spreads (cmd=20) ---
         log.info("--- Spreads (cmd=20) ---")
-        eurusd_id = client.get_symbol_id("EURUSD")
-        gbpusd_id = client.get_symbol_id("GBPUSD")
-        if eurusd_id and gbpusd_id:
-            spreads = await client.get_spreads([eurusd_id, gbpusd_id])
-            log.info(f"Got {len(spreads)} spread entries")
-            for s in spreads[:10]:
-                log.info(f"  {s.get('trade_symbol', '?'):12s}  spread_value={s.get('spread_value', 0):.2f}")
-        else:
-            spreads = await client.get_spreads()
-            log.info(f"Got {len(spreads)} spread entries (all)")
+        try:
+            eurusd_id = client.get_symbol_id("EURUSD")
+            gbpusd_id = client.get_symbol_id("GBPUSD")
+            if eurusd_id and gbpusd_id:
+                spreads = await client.get_spreads([eurusd_id, gbpusd_id])
+                log.info(f"Got {len(spreads)} spread entries")
+                for s in spreads[:10]:
+                    log.info(f"  {s.get('trade_symbol', '?'):12s}  spread_value={s.get('spread_value', 0):.2f}")
+            else:
+                spreads = await client.get_spreads()
+                log.info(f"Got {len(spreads)} spread entries (all)")
+        except ProtocolError as exc:
+            log.warning(
+                f"get_spreads failed: spread(s) unavailable on this server ({exc}); "
+                "continuing past the spreads section"
+            )
 
         # --- Full Symbol Info (contract specs, cmd=18) ---
         log.info("--- Full Symbol Info ---")

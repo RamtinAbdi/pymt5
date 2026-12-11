@@ -29,7 +29,7 @@ from pymt5.constants import (
     PROP_U32,
 )
 from pymt5.crypto import AESCipher, initial_cipher, initial_key_bytes
-from pymt5.exceptions import MT5ConnectionError
+from pymt5.exceptions import MT5ConnectionError, ProtocolError
 from pymt5.protocol import SeriesCodec, pack_outer, unpack_outer
 from pymt5.schemas import SYMBOL_BASIC_SCHEMA
 
@@ -42,6 +42,7 @@ def _load_module(rel_path: str, monkeypatch: pytest.MonkeyPatch, module_name: st
     monkeypatch.setenv("PYMT5_SERVER", "wss://demo.invalid/terminal")
     monkeypatch.setenv("PYMT5_LOGIN", "5047785364")
     monkeypatch.setenv("PYMT5_PASSWORD", "test-password-only")
+    monkeypatch.setenv("PYMT5_ENABLE_DEMO_ORDERS", "I_ACCEPT_THE_RISK")
     full_path = ROOT / rel_path
     spec = importlib.util.spec_from_file_location(module_name, full_path)
     assert spec is not None and spec.loader is not None
@@ -513,6 +514,8 @@ async def test_example_04_trading_guards_none_info_and_empty_bars(
     calls: list[str] = []
 
     class FakeClient:
+        server_build = 0
+
         def __init__(self, **_kwargs: Any) -> None:
             pass
 
@@ -548,6 +551,44 @@ async def test_example_04_trading_guards_none_info_and_empty_bars(
     assert calls == []
 
 
+async def test_example_04_refuses_to_run_without_demo_opt_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """020: example 04 returns without constructing a client when the opt-in is unset."""
+    mod = _load_module("examples/04_trading.py", monkeypatch, "test_mod_ex04_refuse")
+    monkeypatch.delenv("PYMT5_ENABLE_DEMO_ORDERS", raising=False)
+    assert "PYMT5_ENABLE_DEMO_ORDERS" not in os.environ
+    constructed: list[Any] = []
+
+    class SentinelClient:
+        def __init__(self, **_kwargs: Any) -> None:
+            constructed.append(self)
+            raise AssertionError("MT5WebClient must not be constructed when the demo opt-in is unset")
+
+    monkeypatch.setattr(mod, "MT5WebClient", SentinelClient)
+    await mod.main()
+    assert constructed == []
+
+
+async def test_example_07_refuses_to_run_without_demo_opt_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """020: example 07 returns without constructing a client when the opt-in is unset."""
+    mod = _load_module("examples/07_all_order_types.py", monkeypatch, "test_mod_ex07_refuse")
+    monkeypatch.delenv("PYMT5_ENABLE_DEMO_ORDERS", raising=False)
+    assert "PYMT5_ENABLE_DEMO_ORDERS" not in os.environ
+    constructed: list[Any] = []
+
+    class SentinelClient:
+        def __init__(self, **_kwargs: Any) -> None:
+            constructed.append(self)
+            raise AssertionError("MT5WebClient must not be constructed when the demo opt-in is unset")
+
+    monkeypatch.setattr(mod, "MT5WebClient", SentinelClient)
+    await mod.main()
+    assert constructed == []
+
+
 @pytest.mark.parametrize(
     ("rel_path", "trade_action", "expect_buy"),
     [
@@ -571,6 +612,8 @@ async def test_examples_sltp_respects_buy_and_sell_direction(
     price_open = 1.10000
 
     class FakeClient:
+        server_build = 0
+
         def __init__(self, **_kwargs: Any) -> None:
             pass
 
@@ -659,6 +702,176 @@ async def test_examples_sltp_respects_buy_and_sell_direction(
             assert sl < price_open < tp
         else:
             assert tp < price_open < sl
+
+
+async def test_example_02_spreads_protocol_error_continues(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """020: example 02 local ProtocolError catch continues past the spreads section."""
+    mod = _load_module("examples/02_market_data.py", monkeypatch, "test_mod_ex02_spreads")
+    calls: list[str] = []
+
+    class FakeClient:
+        def __init__(self, **_kwargs: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> FakeClient:
+            return self
+
+        async def __aexit__(self, *_exc: Any) -> None:
+            return None
+
+        async def login(self, **_kwargs: Any) -> tuple[str, int]:
+            calls.append("login")
+            return "00", 1
+
+        async def get_symbol_groups(self) -> list[str]:
+            calls.append("get_symbol_groups")
+            return ["Forex"]
+
+        async def load_symbols(self) -> list[str]:
+            calls.append("load_symbols")
+            return ["EURUSD"]
+
+        def get_symbol_info(self, _name: str) -> Any:
+            return SimpleNamespace(symbol_id=1, digits=5, description="Euro")
+
+        @property
+        def symbol_names(self) -> list[str]:
+            return ["EURUSD", "GBPUSD"]
+
+        def get_symbol_id(self, name: str) -> int:
+            return 1 if name == "EURUSD" else 2
+
+        async def get_spreads(self, *_args: Any, **_kwargs: Any) -> Any:
+            calls.append("get_spreads")
+            raise ProtocolError("spreads unavailable on 6380")
+
+        async def get_full_symbol_info(self, _name: str) -> dict[str, Any]:
+            calls.append("get_full_symbol_info")
+            return {
+                "contract_size": 100000,
+                "tick_size": 0.00001,
+                "tick_value": 1.0,
+                "spread": 10,
+                "volume_min": 1000000,
+                "volume_max": 500000000,
+                "currency_base": "EUR",
+            }
+
+        async def get_rates(self, *_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
+            calls.append("get_rates")
+            return [
+                {
+                    "time": 1700000000,
+                    "open": 1.1,
+                    "high": 1.11,
+                    "low": 1.09,
+                    "close": 1.105,
+                    "tick_volume": 123,
+                }
+            ]
+
+    monkeypatch.setattr(mod, "MT5WebClient", FakeClient)
+    caplog.set_level(logging.INFO)
+    await mod.main()
+    assert calls.index("get_spreads") < calls.index("get_full_symbol_info")
+    assert calls.count("get_full_symbol_info") == 2
+    assert calls.count("get_rates") == 3
+    assert "spread(s)" in caplog.text
+
+
+async def test_example_06_push_callbacks_wire_fields_and_absent_greeks(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """020: example 06 logs wire_field_* values and omits absent greek segments."""
+    mod = _load_module("examples/06_all_push_notifications.py", monkeypatch, "test_mod_ex06_push")
+    handlers: dict[str, Any] = {}
+
+    class FakeClient:
+        def __init__(self, **_kwargs: Any) -> None:
+            pass
+
+        async def __aenter__(self) -> FakeClient:
+            return self
+
+        async def __aexit__(self, *_exc: Any) -> None:
+            return None
+
+        async def login(self, **_kwargs: Any) -> None:
+            return None
+
+        async def load_symbols(self) -> list[Any]:
+            return []
+
+        def on_tick(self, cb: Any) -> Any:
+            handlers["on_tick"] = cb
+            return cb
+
+        def on_trade_update(self, cb: Any) -> Any:
+            handlers["on_trade_update"] = cb
+            return cb
+
+        def on_trade_transaction(self, cb: Any) -> Any:
+            handlers["on_trade_transaction"] = cb
+            return cb
+
+        def on_account_update(self, cb: Any) -> Any:
+            handlers["on_account_update"] = cb
+            return cb
+
+        def on_symbol_update(self, cb: Any) -> Any:
+            handlers["on_symbol_update"] = cb
+            return cb
+
+        def on_symbol_details(self, cb: Any) -> Any:
+            handlers["on_symbol_details"] = cb
+            return cb
+
+        def on_trade_result(self, cb: Any) -> Any:
+            handlers["on_trade_result"] = cb
+            return cb
+
+        def on_login_status(self, cb: Any) -> Any:
+            handlers["on_login_status"] = cb
+            return cb
+
+        def on_book_update(self, cb: Any) -> Any:
+            handlers["on_book_update"] = cb
+            return cb
+
+        async def subscribe_symbols(self, _watch: Any) -> None:
+            handlers["on_trade_transaction"](
+                {
+                    "update_type": 2,
+                    "balance_info": {
+                        "wire_field_1": 11,
+                        "wire_field_2": 22,
+                        "wire_field_3": 33,
+                        "wire_field_4": 44,
+                        "wire_field_5": 55,
+                    },
+                }
+            )
+            handlers["on_symbol_details"]([{"symbol": "EURUSD", "symbol_id": 1, "bid": 1.1}])
+
+        async def subscribe_book_by_name(self, _watch: Any) -> None:
+            return None
+
+    monkeypatch.setattr(mod, "MT5WebClient", FakeClient)
+    monkeypatch.setattr(mod, "LISTEN_SECONDS", 0)
+    caplog.set_level(logging.INFO)
+    await mod.main()
+    assert "on_trade_transaction" in handlers
+    assert "on_symbol_details" in handlers
+    assert "wire_field_1" in caplog.text
+    assert "11" in caplog.text
+    assert "balance=0" not in caplog.text
+    assert "balance=0.00" not in caplog.text
+    assert "delta=" not in caplog.text
+    assert "theta=" not in caplog.text
 
 
 def test_live_scripts_do_not_use_legacy_symbol_dict_keys() -> None:

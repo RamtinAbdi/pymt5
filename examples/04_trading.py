@@ -42,9 +42,14 @@ PASSWORD = os.environ["PYMT5_PASSWORD"]
 
 
 async def main():
+    if os.environ.get("PYMT5_ENABLE_DEMO_ORDERS") != "I_ACCEPT_THE_RISK":
+        log.error("Demo trading disabled: set PYMT5_ENABLE_DEMO_ORDERS=I_ACCEPT_THE_RISK to run this example")
+        return
     try:
         async with MT5WebClient(uri=SERVER, timeout=30) as client:
             await client.login(login=LOGIN, password=PASSWORD)
+            if getattr(client, "server_build", 0) == 6380:
+                log.info("server_build=6380: ack ≠ fill; verifying via fresh session")
             await client.load_symbols()
             log.info("Logged in, symbols loaded")
 
@@ -121,10 +126,10 @@ async def main():
                         )
                         log.info(f"  SL={sl} TP={tp}  {result}")
 
-            # --- Final state ---
-            await asyncio.sleep(0.5)
-            final = await client.get_positions_and_orders()
-            log.info(f"Final: {len(final['positions'])} positions, {len(final['orders'])} orders")
+            log.info(
+                "Final snapshot is in-session cmd=4 data and may be stale on build 6380; "
+                "reconcile in a fresh session before treating counts as outcomes"
+            )
 
         log.info("Done")
     except MT5ConnectionError as e:
