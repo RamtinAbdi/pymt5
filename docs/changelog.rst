@@ -1,6 +1,31 @@
 Changelog
 =========
 
+Unreleased
+----------
+
+- Plan 020: sync docs and examples with build-6380 reality. Correct volume
+  encoding to x10^8 in the English and Chinese protocol references and in the
+  ``trade_request`` docstring; reword cmd=12 retcode as an ack rather than an
+  execution verdict; add the build-6380 status table to ``docs/trading.rst``
+  (with a pointer from command coverage); port the factual fixes to zh_CN;
+  guard examples 04/07 with ``PYMT5_ENABLE_DEMO_ORDERS``, replace their final
+  cmd=4 snapshots with a stale-snapshot caveat, add a local ``ProtocolError``
+  catch in example 02, and fix example 06 ``wire_field_*``/greek handling.
+- Plan 002: parse cmd=17 symbol-details 274-byte records on build 6380.
+- Plan 003: fix ``order_check`` volume validation comparing lots to wire units.
+- Plan 004: stop cmd=12 zero-id acks reading as executed and add the reconcile
+  path.
+- Plan 005: select the working trade profile automatically on build >= 6380
+  (``trade_protocol="auto"``, resolved fresh per trade send).
+- Plan 006: convert bars request timestamps to the server clock.
+- Plan 007: fix tick-cache consumers (scaling verify, ``copy_ticks`` warm-up,
+  conversion subscribe).
+- Plan 008: make pending modify/cancel helpers send the 6380-working fields.
+- Plan 009: validate ``close_position`` volume and direction before sending.
+- Plan 014: align ``get_spreads`` (cmd=20) with the server's actual contract,
+  including the counted-empty form for no symbol ids.
+
 v1.1.0 (2026-11-17)
 -------------------
 
