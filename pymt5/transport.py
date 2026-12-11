@@ -342,6 +342,11 @@ class MT5WebSocketTransport:
         """Server build number extracted from the bootstrap response prefix."""
         return self._server_build
 
+    @property
+    def generation(self) -> int:
+        """Connection generation counter, incremented on connect and close."""
+        return self._generation
+
     async def connect(self) -> None:
         """Open the WebSocket and perform the MT5 bootstrap key exchange.
 

@@ -227,7 +227,14 @@ A build 6320 demo observation showed that removing the full tick subscription
 set can be rejected. ``SubscriptionHandle.unsubscribe()`` marks itself inactive
 only after the unsubscribe coroutine returns successfully, so a failed cleanup
 can be retried deliberately after considering session state; it must never be
-reported as successful by default.
+reported as successful by default. Managed ``async with`` exit is the narrow
+exception: dead-session cleanup failures (``ProtocolError`` with ``code==1``
+and command 7 or 22, ``SessionError``, ``MT5ConnectionError``) are
+warning-logged and suppressed with the handle spent, and if the block raised,
+any cleanup exception is warning-logged and suppressed so it never masks the
+in-block exception. Explicit ``unsubscribe()`` otherwise remains strict and
+retryable, except that a stale transport/generation token makes it a no-op
+rather than unsubscribing ids restored on a newer session.
 
 For tick scaling, history, and book-cache limitations, see :doc:`market_data`.
 For callback backpressure and handler removal, see :doc:`push_notifications`.

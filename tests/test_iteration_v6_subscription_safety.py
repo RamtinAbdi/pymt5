@@ -8,8 +8,8 @@ import pytest
 
 from pymt5._subscription import SubscriptionHandle
 from pymt5.client import MT5WebClient
-from pymt5.constants import CMD_SUBSCRIBE_TICKS
-from pymt5.exceptions import ProtocolError
+from pymt5.constants import CMD_SUBSCRIBE_BOOK, CMD_SUBSCRIBE_TICKS
+from pymt5.exceptions import MT5ConnectionError, MT5TimeoutError, ProtocolError, SessionError
 from pymt5.transport import CommandResult
 
 
@@ -203,3 +203,205 @@ async def test_concurrent_handle_unsubscribe_sends_once_after_success():
     await asyncio.gather(first, second)
     assert not handle.active
     unsubscribe.assert_awaited_once_with([1])
+
+
+async def test_handle_aexit_propagates_generic_protocol_error():
+    unsubscribe = AsyncMock(side_effect=ProtocolError("rejected"))
+    handle = SubscriptionHandle([1], unsubscribe)
+
+    with pytest.raises(ProtocolError) as excinfo:
+        async with handle:
+            pass
+
+    assert str(excinfo.value) == "rejected"
+    assert handle.active
+
+
+async def test_handle_aexit_propagates_runtime_error():
+    unsubscribe = AsyncMock(side_effect=RuntimeError("cleanup failed"))
+    handle = SubscriptionHandle([1], unsubscribe)
+
+    with pytest.raises(RuntimeError, match="cleanup failed"):
+        async with handle:
+            pass
+
+    assert handle.active
+
+
+@pytest.mark.parametrize("command", [7, 22])
+async def test_handle_aexit_suppresses_code1_cmd7_and_cmd22_protocol_errors(command, caplog):
+    caplog.set_level("WARNING", logger="pymt5.subscription")
+    unsubscribe = AsyncMock(side_effect=ProtocolError("rejected", code=1, command=command))
+    handle = SubscriptionHandle([1], unsubscribe)
+
+    async with handle:
+        pass
+
+    assert not handle.active
+    assert any(record.name == "pymt5.subscription" and record.levelname == "WARNING" for record in caplog.records)
+    assert "suppressing cleanup error" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "cleanup_exc",
+    [SessionError("transport not ready"), MT5ConnectionError("websocket not connected")],
+)
+async def test_handle_aexit_suppresses_session_error_and_connection_error(cleanup_exc, caplog):
+    caplog.set_level("WARNING", logger="pymt5.subscription")
+    unsubscribe = AsyncMock(side_effect=cleanup_exc)
+    handle = SubscriptionHandle([1], unsubscribe)
+
+    async with handle:
+        pass
+
+    assert not handle.active
+    assert any(record.name == "pymt5.subscription" and record.levelname == "WARNING" for record in caplog.records)
+    assert "suppressing cleanup error" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("code", "command"),
+    [(None, 7), (2, 7), (1, 999)],
+)
+async def test_handle_aexit_propagates_non_suppressed_protocol_errors(code, command):
+    unsubscribe = AsyncMock(side_effect=ProtocolError("rejected", code=code, command=command))
+    handle = SubscriptionHandle([1], unsubscribe)
+
+    with pytest.raises(ProtocolError, match="rejected"):
+        async with handle:
+            pass
+
+    assert handle.active
+
+
+@pytest.mark.parametrize(
+    "cleanup_exc",
+    [MT5TimeoutError("timed out"), asyncio.CancelledError()],
+)
+async def test_handle_aexit_propagates_timeout_and_cancelled_cleanup(cleanup_exc):
+    unsubscribe = AsyncMock(side_effect=cleanup_exc)
+    handle = SubscriptionHandle([1], unsubscribe)
+
+    with pytest.raises(type(cleanup_exc)):
+        async with handle:
+            pass
+
+    assert handle.active
+
+
+@pytest.mark.parametrize(
+    "cleanup_exc",
+    [RuntimeError("cleanup failed"), ProtocolError("rejected", code=2, command=7)],
+)
+async def test_handle_aexit_block_exception_wins_over_cleanup_failure(cleanup_exc, caplog):
+    caplog.set_level("WARNING", logger="pymt5.subscription")
+    unsubscribe = AsyncMock(side_effect=cleanup_exc)
+    handle = SubscriptionHandle([1], unsubscribe)
+
+    with pytest.raises(ValueError, match="block failed"):
+        async with handle:
+            raise ValueError("block failed")
+
+    assert not handle.active
+    assert any(record.name == "pymt5.subscription" and record.levelname == "WARNING" for record in caplog.records)
+    assert "suppressing cleanup error" in caplog.text
+
+
+@pytest.mark.parametrize("mismatch", ["identity", "generation"])
+async def test_handle_stale_session_token_noops_unsubscribe(mismatch, caplog):
+    caplog.set_level("DEBUG", logger="pymt5.subscription")
+    transport_a = object()
+    transport_b = object()
+    holder = [(transport_a, 3)]
+    unsubscribe = AsyncMock()
+    handle = SubscriptionHandle([1], unsubscribe, session_token=lambda: holder[0])
+
+    if mismatch == "identity":
+        holder[0] = (transport_b, 3)
+    else:
+        holder[0] = (transport_a, 4)
+
+    await handle.unsubscribe()
+
+    unsubscribe.assert_not_awaited()
+    assert not handle.active
+    assert any(record.name == "pymt5.subscription" and record.levelname == "DEBUG" for record in caplog.records)
+
+
+@pytest.mark.parametrize("token_case", ["matching", "absent"])
+async def test_handle_matching_or_absent_session_token_calls_fn(token_case):
+    unsubscribe = AsyncMock()
+    if token_case == "matching":
+        holder = [(object(), 3)]
+        handle = SubscriptionHandle([1], unsubscribe, session_token=lambda: holder[0])
+    else:
+        handle = SubscriptionHandle([1], unsubscribe)
+
+    await handle.unsubscribe()
+
+    unsubscribe.assert_awaited_once_with([1])
+    assert not handle.active
+
+
+async def test_unsubscribe_ticks_rejection_exception_carries_code_and_command():
+    client = MT5WebClient()
+    client._subscribed_ids = [1, 2]
+    client.transport.send_command = AsyncMock(return_value=response(1))
+
+    with pytest.raises(ProtocolError) as excinfo:
+        await client.unsubscribe_ticks([1, 2])
+
+    assert excinfo.value.code == 1
+    assert excinfo.value.command == 7
+    assert str(excinfo.value) == "tick unsubscription command 7 failed: code=1"
+    assert client._subscribed_ids == [1, 2]
+
+
+async def test_unsubscribe_book_rejection_exception_carries_code_and_command():
+    client = MT5WebClient()
+    client._subscribed_book_ids = [1, 2]
+    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_SUBSCRIBE_BOOK, code=1, body=b""))
+
+    with pytest.raises(ProtocolError) as excinfo:
+        await client.unsubscribe_book([1, 2])
+
+    assert excinfo.value.code == 1
+    assert excinfo.value.command == 22
+    assert str(excinfo.value) == "unsubscribe_book failed with code=1"
+    assert client._subscribed_book_ids == [1, 2]
+
+
+async def test_managed_handle_noops_on_transport_or_generation_swap():
+    class StubTransport:
+        def __init__(self, generation: int) -> None:
+            self.generation = generation
+            self.send_command = AsyncMock(return_value=response(0))
+
+    client = MT5WebClient()
+    stub = StubTransport(3)
+    client.transport = stub
+
+    # (i) Same (transport, generation) token: unsubscribe calls through.
+    handle = await client.subscribe_ticks_managed([1])
+    stub.send_command.reset_mock()
+    await handle.unsubscribe()
+    stub.send_command.assert_awaited_once()
+    assert not handle.active
+
+    # (ii) Generation bump: unsubscribe no-ops.
+    handle = await client.subscribe_ticks_managed([1])
+    stub.send_command.reset_mock()
+    stub.generation += 1
+    await handle.unsubscribe()
+    stub.send_command.assert_not_awaited()
+    assert not handle.active
+
+    # (iii) Transport identity swap with the same generation: no-op.
+    handle = await client.subscribe_ticks_managed([1])
+    stub.send_command.reset_mock()
+    replacement = StubTransport(stub.generation)
+    client.transport = replacement
+    await handle.unsubscribe()
+    stub.send_command.assert_not_awaited()
+    replacement.send_command.assert_not_awaited()
+    assert not handle.active

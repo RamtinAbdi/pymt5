@@ -499,7 +499,11 @@ class _MarketDataMixin(_CurrencyMixin):
             payload = struct.pack(f"<{len(remaining) + 1}I", len(remaining), *remaining)
             result = await self.transport.send_command(CMD_SUBSCRIBE_TICKS, payload)
             if result.code != 0:
-                raise ProtocolError(f"tick unsubscription command {CMD_SUBSCRIBE_TICKS} failed: code={result.code}")
+                raise ProtocolError(
+                    f"tick unsubscription command {CMD_SUBSCRIBE_TICKS} failed: code={result.code}",
+                    code=result.code,
+                    command=CMD_SUBSCRIBE_TICKS,
+                )
             self._subscribed_ids = remaining
             logger.info(
                 "unsubscribed %d symbol ids from ticks (%d remaining)", len(existing) - len(remaining), len(remaining)
@@ -581,7 +585,11 @@ class _MarketDataMixin(_CurrencyMixin):
                 payload = struct.pack("<I", 0)
             result = await self.transport.send_command(CMD_SUBSCRIBE_BOOK, payload)
             if result.code != 0:
-                raise ProtocolError(f"unsubscribe_book failed with code={result.code}")
+                raise ProtocolError(
+                    f"unsubscribe_book failed with code={result.code}",
+                    code=result.code,
+                    command=CMD_SUBSCRIBE_BOOK,
+                )
             removed = existing - set(remaining)
             self._subscribed_book_ids = remaining
             for symbol_id in removed:
@@ -600,7 +608,11 @@ class _MarketDataMixin(_CurrencyMixin):
             # automatically unsubscribed
         """
         await self.subscribe_ticks(symbol_ids)
-        return SubscriptionHandle(symbol_ids, self.unsubscribe_ticks)
+        return SubscriptionHandle(
+            symbol_ids,
+            self.unsubscribe_ticks,
+            session_token=lambda: (self.transport, self.transport.generation),
+        )
 
     async def subscribe_book_managed(self, symbol_ids: list[int]) -> SubscriptionHandle:
         """Subscribe to order book and return a managed handle.
@@ -608,7 +620,11 @@ class _MarketDataMixin(_CurrencyMixin):
         Works the same as :meth:`subscribe_ticks_managed` but for book data.
         """
         await self.subscribe_book(symbol_ids)
-        return SubscriptionHandle(symbol_ids, self.unsubscribe_book)
+        return SubscriptionHandle(
+            symbol_ids,
+            self.unsubscribe_book,
+            session_token=lambda: (self.transport, self.transport.generation),
+        )
 
     async def market_book_add(self, symbol: str) -> bool:
         """Official-style alias for subscribing to a symbol's DOM stream."""

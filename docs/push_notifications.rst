@@ -104,8 +104,13 @@ A nonzero tick unsubscribe response raises ``ProtocolError`` and retains the
 last confirmed local set. In particular, a build 6320 demo observation rejected
 removal of the complete tick set. Never log or return success merely because
 cleanup was attempted. After a timeout or cancellation, the local set is not
-proof of server state. Managed ``SubscriptionHandle`` cleanup propagates the
-same failures. See :doc:`market_data` and :doc:`reliability`.
+proof of server state. Explicit ``SubscriptionHandle.unsubscribe()``
+propagates the same failures and stays retryable. Managed ``async with``
+exit suppresses only dead-session cleanup failures (warning-logged, handle
+spent): ``ProtocolError`` with ``code==1`` and command 7 or 22,
+``SessionError``, and ``MT5ConnectionError``; if the block raised, any
+cleanup exception is warning-logged and suppressed so the block exception
+is never masked. See :doc:`market_data` and :doc:`reliability`.
 
 Ticks may be partial updates. The parser fills zero bid/ask/last values from
 its previous cache when possible. The default ``tick_price_mode="auto"`` uses

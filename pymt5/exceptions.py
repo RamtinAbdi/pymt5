@@ -73,7 +73,25 @@ class ProtocolError(PyMT5Error, ValueError):
 
     Inherits from ValueError for backward compatibility with existing
     code that catches ValueError from protocol parsing.
+
+    Attributes:
+        code: Server response code for the failed command, if known.
+        command: Command id associated with the failure, if known.
+
     """
+
+    def __init__(self, message: str = "", *, code: int | None = None, command: int | None = None) -> None:
+        """Initialize a protocol error with server response context.
+
+        Args:
+            message: Human-readable description of the protocol failure.
+            code: Server response code associated with the failure, if known.
+            command: Command id associated with the failure, if known.
+
+        """
+        super().__init__(message)
+        self.code = code
+        self.command = command
 
 
 class SymbolNotFoundError(PyMT5Error, KeyError):

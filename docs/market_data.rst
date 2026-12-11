@@ -153,14 +153,26 @@ Applications must handle that case. After a timeout or cancellation, even the
 last confirmed local set is not proof of current server state; see
 :doc:`reliability`.
 
-A managed handle automates the same cleanup but does not hide cleanup errors:
+A managed handle automates the same cleanup. On ``async with`` exit,
+dead-session cleanup failures are warning-logged and suppressed with the
+handle spent: ``ProtocolError`` with ``code==1`` and command 7 or 22 (the
+final-empty set is rejected by observed servers — tick demo evidence; the
+book command 22 case is a same-shape assumption), ``SessionError``, and
+``MT5ConnectionError``. If the block raised, any cleanup exception is
+warning-logged and suppressed so it never masks the block exception. Other
+cleanup errors propagate with the handle left active. Explicit
+``handle.unsubscribe()`` remains strict and retryable — it raises on server
+rejection and stays active — except that a handle bound to a stale
+transport/generation session token no-ops instead of unsubscribing ids on a
+newer session. Disconnect is the cleanup path for the final empty set:
 
 .. code-block:: python
 
    subscription = await client.subscribe_ticks_managed(ids)
    async with subscription:
        await asyncio.sleep(30)
-   # Reaching this line means handle.unsubscribe() returned without an error.
+   # Reaching this line means cleanup succeeded or was suppressed above;
+   # suppressed dead-session failures are warning-logged, not confirmed.
 
 ``symbol_info_tick(name)`` returns a copy of the latest cached tick, or ``None``
 if no stream has been observed. ``symbol_select(name, True)`` and
