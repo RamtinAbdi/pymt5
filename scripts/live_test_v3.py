@@ -32,9 +32,12 @@ from pymt5.schemas import (
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
 log = logging.getLogger("v3")
 
-WS_URI = "wss://web.metatrader.app/terminal"
-LOGIN_ID = 5047785364
-PASSWORD = "NyCh-i4r"
+for _env_var in ("PYMT5_SERVER", "PYMT5_LOGIN", "PYMT5_PASSWORD"):
+    if not os.environ.get(_env_var):
+        raise RuntimeError(f"Missing required environment variable: {_env_var}")
+WS_URI = os.environ["PYMT5_SERVER"]
+LOGIN_ID = int(os.environ["PYMT5_LOGIN"])
+PASSWORD = os.environ["PYMT5_PASSWORD"]
 
 
 class RawSession:

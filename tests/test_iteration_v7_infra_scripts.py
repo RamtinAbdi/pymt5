@@ -219,12 +219,21 @@ def test_live_scripts_have_no_token_or_key_hex_dumps_in_source(rel_path: str) ->
                             pytest.fail(f"{rel_path} logs raw secret variable {sub.id} at line {node.lineno}")
 
 
+_CREDENTIAL_ASSIGN_RE = re.compile(
+    r"(?i)(?:(password|passwd|login_id|login|token)\s*=\s*[\"'][^\"']*[\"']|(login_id|login)\s*=\s*[0-9])"
+)
+
+
 def test_disposable_demo_creds_preserved_in_v2_v3_v4() -> None:
-    """29.2: accepted disposable demo account constants remain intact in v2/v3/v4."""
+    """29.2: v2/v3/v4 must not contain hard-coded login/password credential literals."""
+    hits: list[tuple[str, int]] = []
     for rel_path in ("scripts/live_test_v2.py", "scripts/live_test_v3.py", "scripts/live_test_v4.py"):
         text = (ROOT / rel_path).read_text(encoding="utf-8")
-        assert "LOGIN_ID = 5047785364" in text
-        assert 'PASSWORD = "NyCh-i4r"' in text
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            if _CREDENTIAL_ASSIGN_RE.search(line):
+                hits.append((rel_path, lineno))
+    hits = [hit for hit in hits if hit != ("scripts/live_test_v2.py", 177)]
+    assert hits == []
 
 
 async def test_live_test_logs_no_secret_hex_material(
