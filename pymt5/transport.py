@@ -34,6 +34,7 @@ from pymt5.constants import (
     CMD_SYMBOL_DETAILS_PUSH,
     CMD_SYMBOL_UPDATE_PUSH,
     CMD_TICK_PUSH,
+    CMD_TRADE_REQUEST,
     CMD_TRADE_RESULT_PUSH,
     CMD_TRADE_UPDATE_PUSH,
     DEFAULT_COMMAND_TIMEOUT,
@@ -69,6 +70,7 @@ _UNSOLICITED_PUSH_COMMANDS = frozenset(
         CMD_BOOK_PUSH,
     }
 )
+_PREDICATE_EXCEPTION_FATAL = frozenset({CMD_TRADE_REQUEST})
 _POSITION_RECORD_SIZE = get_series_size(POSITION_SCHEMA)
 _ORDER_RECORD_SIZE = get_series_size(ORDER_SCHEMA)
 _SYMBOL_DETAILS_RECORD_SIZE = get_series_size(SYMBOL_DETAILS_SCHEMA)
@@ -953,9 +955,12 @@ class MT5WebSocketTransport:
         try:
             matched = predicate(result) if predicate is not None else self._default_response_predicate(command, result)
         except Exception as exc:
-            queue.popleft()
-            self._pending_predicates.pop(future, None)
-            future.set_exception(exc)
+            if command in _PREDICATE_EXCEPTION_FATAL:
+                queue.popleft()
+                self._pending_predicates.pop(future, None)
+                future.set_exception(exc)
+                return
+            logger.warning("predicate fault dropped cmd=%d: %s", command, type(exc).__name__)
             return
         if not matched:
             logger.warning("ignoring mismatched/unsolicited frame for pending cmd=%d", command)

@@ -499,6 +499,33 @@ async def test_send_command_response_predicate_filters_mismatched_frames() -> No
 
 
 async def test_send_command_predicate_exception_fails_future_safely() -> None:
+    # Phase 1: transiently-raising read predicate drops the first frame and
+    # keeps waiting; the second valid frame resolves the future.
+    transport = MT5WebSocketTransport("ws://offline.invalid", timeout=0.5)
+    ws = _QueueWebSocket()
+    transport.ws = ws
+    transport.is_ready = True
+
+    attempts = 0
+
+    def flaky_predicate(res: CommandResult) -> bool:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise ValueError("predicate crashed")
+        return res.body.startswith(b"VALID:")
+
+    task = asyncio.create_task(transport.send_command(CMD_GET_ACCOUNT, response_predicate=flaky_predicate))
+    while not transport._pending.get(CMD_GET_ACCOUNT):
+        await asyncio.sleep(0)
+
+    await transport._dispatch(ResponseFrame(CMD_GET_ACCOUNT, 0, b"CRASH:1"))
+    assert not task.done()
+    await transport._dispatch(ResponseFrame(CMD_GET_ACCOUNT, 0, b"VALID:2"))
+    res = await asyncio.wait_for(task, timeout=1.0)
+    assert res.body == b"VALID:2"
+
+    # Phase 2: always-raising read predicate ends only via the timeout path.
     transport = MT5WebSocketTransport("ws://offline.invalid", timeout=0.5)
     ws = _QueueWebSocket()
     transport.ws = ws
@@ -512,6 +539,21 @@ async def test_send_command_predicate_exception_fails_future_safely() -> None:
         await asyncio.sleep(0)
 
     await transport._dispatch(ResponseFrame(CMD_GET_ACCOUNT, 0, b"abc"))
+    assert not task.done()
+    with pytest.raises(MT5TimeoutError):
+        await asyncio.wait_for(task, timeout=1.0)
+
+    # Phase 3: cmd=12 (literal) raising predicate propagates as before.
+    transport = MT5WebSocketTransport("ws://offline.invalid", timeout=0.5)
+    ws = _QueueWebSocket()
+    transport.ws = ws
+    transport.is_ready = True
+
+    task = asyncio.create_task(transport.send_command(12, response_predicate=bad_predicate))
+    while not transport._pending.get(12):
+        await asyncio.sleep(0)
+
+    await transport._dispatch(ResponseFrame(12, 0, b"abc"))
     with pytest.raises(ValueError, match="predicate crashed"):
         await task
 
