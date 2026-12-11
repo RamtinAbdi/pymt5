@@ -551,10 +551,20 @@ class _OrderHelpersMixin:
     ) -> TradeResult:
         """Close a position by placing an opposite market order.
 
-        If order_type is not specified, auto-detects direction from open positions:
-        BUY positions are closed with SELL and vice versa. Raises ValidationError
-        when the position or its direction cannot be determined or its symbol
-        does not match.
+        Always resolves the live position first, even when order_type is given:
+        raises ValidationError before sending when the position is not found,
+        its symbol does not match, its direction is unknown, the position
+        query fails, an explicit order_type is not the required opposite
+        type, or the requested volume exceeds the position's trade_volume.
+        The volume comparison is in integer wire units (requested lots vs
+        trade_volume); a missing/None/<= 0 trade_volume fails closed with
+        ValidationError. If order_type is not specified, auto-detects
+        direction from open positions: BUY positions are closed with SELL
+        and vice versa.
+
+        On build 6380 the lookup is a fresh server-side fetch per call
+        (via get_positions()) against the server-side login snapshot, so a
+        position opened in the same session may not be found.
 
         cmd=12 ack alone does not prove execution on build 6380; check `ack_only` and reconcile via
         pushes/fresh snapshot.
