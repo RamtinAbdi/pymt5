@@ -14,6 +14,8 @@ from pymt5.schemas import (
     ORDER_SCHEMA,
     POSITION_SCHEMA,
     RATE_BAR_SCHEMA,
+    SPREAD_FIELD_NAMES,
+    SPREAD_SCHEMA,
     SYMBOL_BASIC_FIELD_NAMES,
     SYMBOL_BASIC_SCHEMA,
     TICK_SCHEMA,
@@ -286,6 +288,12 @@ def test_counted_trailing_allowance16_plus17_raises():
     body = struct.pack("<I", 1) + rec + bytes(17)
     with pytest.raises(ProtocolError):
         _parse_counted_records(body, SYMBOL_BASIC_SCHEMA, SYMBOL_BASIC_FIELD_NAMES, trailing_allowance=16)
+
+
+def test_counted_cmd20_echo_absent_branch_returns_empty():
+    # Live cmd=20 explicit-id body: first U32 is the echoed symbol id (234), not a count.
+    body = struct.pack("<II", 234, 0)
+    assert _parse_counted_records(body, SPREAD_SCHEMA, SPREAD_FIELD_NAMES, trailing_allowance=4) == []
 
 
 def test_counted_segment_end_followed_by_more_bytes_passes():

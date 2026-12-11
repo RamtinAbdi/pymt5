@@ -682,7 +682,9 @@ def _parse_counted_records(
         records.append(dict(zip(field_names, vals)))
         offset += record_size
     effective_end = segment_end if segment_end is not None else len(body)
-    if len(records) != count or not (offset == effective_end or offset == effective_end - trailing_allowance):
+    if (offset != effective_end and offset != effective_end - trailing_allowance) or (
+        offset == effective_end and len(records) != count
+    ):
         raise ProtocolError(
             f"counted records length mismatch: count={count} records={len(records)} offset={offset} "
             f"effective_end={effective_end} trailing_allowance={trailing_allowance} body_length={len(body)}"
