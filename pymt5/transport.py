@@ -379,6 +379,8 @@ class MT5WebSocketTransport:
             self._state = TransportState.CONNECTING
             self._shutdown_event.clear()
             self.cipher = initial_cipher()
+            self._server_build = 0
+            self._last_message_at = 0.0
             logger.info("connecting to %s", self.uri)
             connect_kwargs: dict[str, Any] = {
                 "ping_interval": None,
@@ -490,6 +492,8 @@ class MT5WebSocketTransport:
             ws = self.ws
             self.ws = None
             self._fail_all(SessionError("transport closed"))
+            self._server_build = 0
+            self._last_message_at = 0.0
 
         error = await _cleanup_resources_bounded(
             recv_task,
@@ -1099,6 +1103,9 @@ class MT5WebSocketTransport:
         if not self._source_is_current(source_ws, source_generation):
             return
         self._resolve_pending_future(frame.command, result)
+        if self._state is TransportState.CONNECTING:
+            logger.debug("dropping CONNECTING frame for listeners cmd=%d", frame.command)
+            return
         if not self._source_is_current(source_ws, source_generation):
             return
         listeners = tuple(self._listeners.get(frame.command, ()))

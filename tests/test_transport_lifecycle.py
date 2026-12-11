@@ -26,7 +26,9 @@ from pymt5.transport import CommandResult, MT5WebSocketTransport
 # ---------------------------------------------------------------------------
 
 
-def _make_bootstrap_response_body(code: int = 0, token: bytes | None = None, key: bytes | None = None) -> bytes:
+def _make_bootstrap_response_body(
+    code: int = 0, token: bytes | None = None, key: bytes | None = None, prefix: bytes | None = None
+) -> bytes:
     """Build a valid (or invalid) bootstrap response body.
 
     A valid bootstrap response body has:
@@ -36,7 +38,7 @@ def _make_bootstrap_response_body(code: int = 0, token: bytes | None = None, key
     """
     tok = token or (b"\xab" * DEFAULT_TOKEN_LENGTH)
     k = key or (b"\xcd" * 16)  # 16-byte AES key
-    return bytes([0, 0]) + tok + k
+    return (prefix if prefix is not None else bytes([0, 0])) + tok + k
 
 
 def _build_encrypted_response(cipher: AESCipher, command: int, code: int, body: bytes) -> bytes:
@@ -200,6 +202,95 @@ class TestConnect:
         # First ws should have been closed
         mock_ws1.close.assert_called_once()
         assert t.ws is mock_ws2
+        await t.close()
+
+    async def test_build_reset_after_close(self):
+        """server_build is reset to 0 after close."""
+        t = MT5WebSocketTransport(uri="wss://example.com", timeout=5.0)
+
+        bootstrap_body = _make_bootstrap_response_body(prefix=struct.pack("<H", 6380))
+        init_cipher = initial_cipher()
+        response_bytes = _build_encrypted_response(init_cipher, CMD_BOOTSTRAP, code=0, body=bootstrap_body)
+
+        mock_ws = _OpenMockWS(messages=[response_bytes])
+
+        with patch("pymt5.transport.websockets.connect", new_callable=AsyncMock, return_value=mock_ws):
+            await t.connect()
+
+        assert t.server_build == 6380
+        await t.close()
+        assert t.server_build == 0
+
+    async def test_connecting_push_not_delivered_on_reconnect(self):
+        """A push during the second connection's CONNECTING window is not delivered."""
+        t = MT5WebSocketTransport(uri="wss://example.com", timeout=5.0)
+
+        bootstrap_6380 = _build_encrypted_response(
+            initial_cipher(),
+            CMD_BOOTSTRAP,
+            code=0,
+            body=_make_bootstrap_response_body(prefix=struct.pack("<H", 6380)),
+        )
+        mock_ws1 = _OpenMockWS(messages=[bootstrap_6380])
+
+        with patch("pymt5.transport.websockets.connect", new_callable=AsyncMock, return_value=mock_ws1):
+            await t.connect()
+
+        assert t.server_build == 6380
+
+        received = []
+        t.on(CMD_TICK_PUSH, lambda r: received.append(r))
+
+        tick_frame = _build_encrypted_response(initial_cipher(), CMD_TICK_PUSH, code=0, body=b"connecting-tick")
+        bootstrap_frame_6320 = _build_encrypted_response(
+            initial_cipher(),
+            CMD_BOOTSTRAP,
+            code=0,
+            body=_make_bootstrap_response_body(prefix=struct.pack("<H", 6320)),
+        )
+        mock_ws2 = _OpenMockWS(messages=[tick_frame, bootstrap_frame_6320])
+
+        with patch("pymt5.transport.websockets.connect", new_callable=AsyncMock, return_value=mock_ws2):
+            await t.connect()
+
+        assert received == []
+        await t.close()
+
+    async def test_build_reset_second_bootstrap_build(self):
+        """After reconnect, server_build reflects the second bootstrap (6320)."""
+        t = MT5WebSocketTransport(uri="wss://example.com", timeout=5.0)
+
+        bootstrap_6380 = _build_encrypted_response(
+            initial_cipher(),
+            CMD_BOOTSTRAP,
+            code=0,
+            body=_make_bootstrap_response_body(prefix=struct.pack("<H", 6380)),
+        )
+        mock_ws1 = _OpenMockWS(messages=[bootstrap_6380])
+
+        with patch("pymt5.transport.websockets.connect", new_callable=AsyncMock, return_value=mock_ws1):
+            await t.connect()
+
+        assert t.server_build == 6380
+
+        received = []
+        t.on(CMD_TICK_PUSH, lambda r: received.append(r))
+
+        tick_frame = _build_encrypted_response(initial_cipher(), CMD_TICK_PUSH, code=0, body=b"connecting-tick")
+        bootstrap_frame_6320 = _build_encrypted_response(
+            initial_cipher(),
+            CMD_BOOTSTRAP,
+            code=0,
+            body=_make_bootstrap_response_body(prefix=struct.pack("<H", 6320)),
+        )
+        mock_ws2 = _OpenMockWS(messages=[tick_frame, bootstrap_frame_6320])
+
+        with patch("pymt5.transport.websockets.connect", new_callable=AsyncMock, return_value=mock_ws2):
+            await t.connect()
+
+        assert t.server_build == 6320
+        assert t.is_ready is True
+        assert received == []
         await t.close()
 
     async def test_connect_starts_recv_task(self):
