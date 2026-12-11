@@ -236,6 +236,27 @@ def test_disposable_demo_creds_preserved_in_v2_v3_v4() -> None:
     assert hits == []
 
 
+def test_no_hardcoded_credentials_in_scripts_examples() -> None:
+    """No hard-coded credential assignments in scripts/ or examples/ (paths/lines only)."""
+    allowlist = {
+        # Empty-string password kwarg kept as-is; substituting an env value would change wire behavior.
+        ("scripts/live_test_v2.py", 177),
+        # Same empty-string password kwarg justification as above.
+        ("scripts/live_test_symbols.py", 101),
+        # String-embedded placeholder in log text, not a credential.
+        ("examples/08_misc_features.py", 93),
+    }
+    hits: list[tuple[str, int]] = []
+    for base in ("scripts", "examples"):
+        for path in sorted((ROOT / base).glob("*.py")):
+            rel_path = path.relative_to(ROOT).as_posix()
+            text = path.read_text(encoding="utf-8")
+            for lineno, line in enumerate(text.splitlines(), start=1):
+                if _CREDENTIAL_ASSIGN_RE.search(line) and (rel_path, lineno) not in allowlist:
+                    hits.append((rel_path, lineno))
+    assert hits == []
+
+
 async def test_live_test_logs_no_secret_hex_material(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
