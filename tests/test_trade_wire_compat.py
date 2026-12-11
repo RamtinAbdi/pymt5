@@ -1,7 +1,8 @@
 """Trade profile tests using the actual serialized command payload."""
 
+import logging
 import struct
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -18,7 +19,7 @@ from pymt5.constants import (
     TRADE_RETCODE_INVALID_VOLUME,
     TRADE_RETCODE_NO_MONEY,
 )
-from pymt5.transport import CommandResult
+from pymt5.transport import CommandResult, MT5WebSocketTransport
 
 
 def make_client(profile: str = "legacy") -> MT5WebClient:
@@ -64,7 +65,170 @@ async def test_trade_request_layout_and_fields(profile: str, size: int, shift: i
     assert struct.unpack_from("<I", payload, 232 + shift)[0] == 1_700_000_000
 
 
-async def test_default_is_legacy_even_if_handshake_build_is_6090() -> None:
+@pytest.mark.parametrize(("profile", "size", "shift"), [("legacy", 236, 0), ("build_6090", 248, 12)])
+@pytest.mark.parametrize("server_build", [6090, 6380])
+@pytest.mark.parametrize("raw_action", [TRADE_ACTION_DEAL, TRADE_ACTION_MARKET_DEAL])
+async def test_trade_request_explicit_profile_preserves_caller_action(
+    profile: str, size: int, shift: int, server_build: int, raw_action: int
+) -> None:
+    client = make_client(profile)
+    client.transport._server_build = server_build
+    await client.trade_request(
+        trade_action=raw_action,
+        symbol="EURUSD",
+        volume=1_000_000,
+        comment="trade-备注",
+    )
+    payload = payload_for(client)
+    assert len(payload) == size
+    assert struct.unpack_from("<I", payload, 4)[0] == raw_action
+    comment = "trade-备注".encode("utf-16-le")
+    assert payload[152 + shift : 216 + shift] == comment.ljust(64, b"\0")
+
+
+@pytest.mark.parametrize("server_build", [0, 6090, 6379, 6380, 6381])
+@pytest.mark.parametrize("profile", ["auto", "legacy", "build_6090"])
+async def test_auto_and_explicit_buy_market_wire_by_build(profile: str, server_build: int, make_build_client) -> None:
+    if profile == "auto":
+        client = make_build_client(server_build=server_build)
+        client.transport.send_command = AsyncMock(
+            return_value=CommandResult(command=CMD_TRADE_REQUEST, code=0, body=b"")
+        )
+    else:
+        client = make_client(profile)
+        client.transport._server_build = server_build
+    await client.buy_market("EURUSD", 0.01)
+    payload = payload_for(client)
+    if profile == "build_6090" or (profile == "auto" and server_build >= 6380):
+        expected_action, expected_size = TRADE_ACTION_MARKET_DEAL, 248
+    else:
+        expected_action, expected_size = TRADE_ACTION_DEAL, 236
+    assert len(payload) == expected_size
+    assert struct.unpack_from("<I", payload, 4)[0] == expected_action
+
+
+@pytest.mark.parametrize("server_build", [0, 6090, 6379, 6380, 6381])
+@pytest.mark.parametrize("profile", ["auto", "legacy", "build_6090"])
+async def test_auto_and_explicit_close_position_wire_by_build(
+    profile: str, server_build: int, make_build_client
+) -> None:
+    if profile == "auto":
+        client = make_build_client(server_build=server_build)
+        client.transport.send_command = AsyncMock(
+            return_value=CommandResult(command=CMD_TRADE_REQUEST, code=0, body=b"")
+        )
+    else:
+        client = make_client(profile)
+        client.transport._server_build = server_build
+    await client.close_position("EURUSD", 54321, 0.1, order_type=ORDER_TYPE_SELL)
+    payload = payload_for(client)
+    if profile == "build_6090" or (profile == "auto" and server_build >= 6380):
+        expected_action, expected_size = TRADE_ACTION_MARKET_DEAL, 248
+    else:
+        expected_action, expected_size = TRADE_ACTION_DEAL, 236
+    assert len(payload) == expected_size
+    assert struct.unpack_from("<I", payload, 4)[0] == expected_action
+
+
+async def test_auto_build_zero_warns_once_per_transport(make_build_client, caplog) -> None:
+    client = make_build_client(server_build=0)
+    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_TRADE_REQUEST, code=0, body=b""))
+    with caplog.at_level(logging.WARNING, logger="pymt5.client"):
+        await client.buy_market("EURUSD", 0.01)
+        first = payload_for(client)
+        await client.buy_market("EURUSD", 0.01)
+        second = payload_for(client)
+    for payload in (first, second):
+        assert len(payload) == 236
+        assert struct.unpack_from("<I", payload, 4)[0] == TRADE_ACTION_DEAL
+    warnings = [record for record in caplog.records if "using legacy trade layout" in record.getMessage()]
+    assert len(warnings) == 1
+
+
+async def test_auto_build_over_6380_warns_once_per_transport_and_build(make_build_client, caplog) -> None:
+    client = make_build_client(server_build=6381)
+    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_TRADE_REQUEST, code=0, body=b""))
+    with caplog.at_level(logging.WARNING, logger="pymt5.client"):
+        await client.buy_market("EURUSD", 0.01)
+        await client.buy_market("EURUSD", 0.01)
+        payload = payload_for(client)
+        assert len(payload) == 248
+        assert struct.unpack_from("<I", payload, 4)[0] == TRADE_ACTION_MARKET_DEAL
+        warnings_6381 = [
+            record
+            for record in caplog.records
+            if "unmodeled server_build 6381; using build_6090 trade layout" in record.getMessage()
+        ]
+        assert len(warnings_6381) == 1
+        client.transport._server_build = 6382
+        await client.buy_market("EURUSD", 0.01)
+        await client.buy_market("EURUSD", 0.01)
+        payload = payload_for(client)
+        assert len(payload) == 248
+        assert struct.unpack_from("<I", payload, 4)[0] == TRADE_ACTION_MARKET_DEAL
+        warnings_6382 = [
+            record
+            for record in caplog.records
+            if "unmodeled server_build 6382; using build_6090 trade layout" in record.getMessage()
+        ]
+        assert len(warnings_6382) == 1
+
+
+async def test_auto_profile_re_resolves_after_transport_replacement(make_build_client) -> None:
+    client = make_build_client(server_build=6090)
+    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_TRADE_REQUEST, code=0, body=b""))
+    await client.buy_market("EURUSD", 0.01)
+    payload = payload_for(client)
+    assert len(payload) == 236
+    assert struct.unpack_from("<I", payload, 4)[0] == TRADE_ACTION_DEAL
+    client.transport = MT5WebSocketTransport("ws://offline.invalid")
+    client.transport._server_build = 6380
+    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_TRADE_REQUEST, code=0, body=b""))
+    await client.buy_market("EURUSD", 0.01)
+    payload = payload_for(client)
+    assert len(payload) == 248
+    assert struct.unpack_from("<I", payload, 4)[0] == TRADE_ACTION_MARKET_DEAL
+
+
+async def test_auto_6380_explicit_deal_footgun_248_action_1(make_build_client) -> None:
+    client = make_build_client(server_build=6380)
+    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_TRADE_REQUEST, code=0, body=b""))
+    await client.trade_request(
+        trade_action=TRADE_ACTION_DEAL,
+        symbol="EURUSD",
+        volume=1_000_000,
+    )
+    payload = payload_for(client)
+    assert len(payload) == 248
+    assert struct.unpack_from("<I", payload, 4)[0] == TRADE_ACTION_DEAL
+
+
+async def test_auto_non_int_server_build_falls_back_to_legacy(make_build_client, caplog) -> None:
+    with caplog.at_level(logging.WARNING, logger="pymt5.client"):
+        for raw in {MagicMock(), True, False}:
+            caplog.clear()
+            client = make_build_client()
+            client.transport = MagicMock()
+            client.transport.server_build = raw
+            client.transport.send_command = AsyncMock(
+                return_value=CommandResult(command=CMD_TRADE_REQUEST, code=0, body=b"")
+            )
+            await client.buy_market("EURUSD", 0.01)
+            first = payload_for(client)
+            await client.buy_market("EURUSD", 0.01)
+            second = payload_for(client)
+            for payload in (first, second):
+                assert len(payload) == 236
+                assert struct.unpack_from("<I", payload, 4)[0] == TRADE_ACTION_DEAL
+            warnings = [
+                record
+                for record in caplog.records
+                if "unmodeled server_build 0; using legacy trade layout" in record.getMessage()
+            ]
+            assert len(warnings) == (0 if raw is True else 1)
+
+
+async def test_auto_default_is_legacy_at_build_6090_boundary() -> None:
     client = MT5WebClient()
     client.transport._server_build = 6090
     client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_TRADE_REQUEST, code=0, body=b""))
@@ -74,7 +238,7 @@ async def test_default_is_legacy_even_if_handshake_build_is_6090() -> None:
     assert struct.unpack_from("<I", payload, 4)[0] == TRADE_ACTION_DEAL
 
 
-@pytest.mark.parametrize("invalid", ["", "auto", "6090", "BUILD_6090", None])
+@pytest.mark.parametrize("invalid", ["", "6090", "BUILD_6090", None])
 def test_invalid_profile_rejected(invalid: str | None) -> None:
     with pytest.raises(ValueError, match="trade_protocol"):
         MT5WebClient(trade_protocol=invalid)

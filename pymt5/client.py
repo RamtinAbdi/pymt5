@@ -132,7 +132,7 @@ class MT5WebClient(_PushHandlersMixin, _AccountMixin, _MarketDataMixin, _Trading
         rate_burst: int = 20,
         metrics: MetricsCollector | None = None,
         symbol_cache_ttl: float = 0,
-        trade_protocol: str = "legacy",
+        trade_protocol: str = "auto",
         rate_bar_format: str = "auto",
         tick_price_mode: TickPriceMode = "auto",
         tick_price_modes: Mapping[str, TickPriceMode] | None = None,
@@ -162,8 +162,12 @@ class MT5WebClient(_PushHandlersMixin, _AccountMixin, _MarketDataMixin, _Trading
                 metrics.
             symbol_cache_ttl: Seconds for which ``load_symbols()`` may reuse its
                 cache. Zero preserves the behavior of reloading on every call.
-            trade_protocol: Trade request layout, either ``"legacy"`` or
-                ``"build_6090"``.
+            trade_protocol: Trade request layout, either ``"auto"`` (default),
+                ``"legacy"``, or ``"build_6090"``. Under ``"auto"`` the layout is
+                resolved fresh per trade send from the transport server build:
+                ``>= 6380`` uses the ``build_6090`` layout (proven on build 6380;
+                assumed for later builds, with a once-per-build warning), otherwise
+                (including unknown build 0) the legacy layout.
             rate_bar_format: Bar parser mode: ``"auto"``, ``"standard"``, or
                 ``"extended"``.
             tick_price_mode: Default tick price interpretation: ``"auto"``,
@@ -178,8 +182,8 @@ class MT5WebClient(_PushHandlersMixin, _AccountMixin, _MarketDataMixin, _Trading
                 is invalid.
 
         """
-        if trade_protocol not in ("legacy", "build_6090"):
-            raise ValueError("trade_protocol must be 'legacy' or 'build_6090'")
+        if trade_protocol not in ("auto", "legacy", "build_6090"):
+            raise ValueError("trade_protocol must be 'auto', 'legacy', or 'build_6090'")
         if tick_price_mode not in ("auto", "scaled", "normalized"):
             raise ValueError("tick_price_mode must be 'auto', 'scaled', or 'normalized'")
         if (
@@ -200,6 +204,7 @@ class MT5WebClient(_PushHandlersMixin, _AccountMixin, _MarketDataMixin, _Trading
         self._tick_price_warning_keys: set[tuple[str, str]] = set()
         _validate_rate_bar_format(rate_bar_format)
         self._trade_protocol = trade_protocol
+        self._auto_profile_warned: set[tuple[int, int]] = set()
         self._rate_bar_format = rate_bar_format
         self.uri = uri
         self.timeout = timeout

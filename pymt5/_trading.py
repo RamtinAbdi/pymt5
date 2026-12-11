@@ -130,6 +130,7 @@ class _TradingMixin:
     _symbols: dict[str, SymbolInfo]
     _last_error: tuple[int, str]
     _trade_protocol: str = "legacy"
+    _auto_profile_warned: set[tuple[int, int]]
 
     if TYPE_CHECKING:
 
@@ -166,6 +167,39 @@ class _TradingMixin:
         @staticmethod
         def _volume_to_lots(volume: float, precision: int = 8) -> int: ...
         def on_trade_result_event(self, callback: Callable[[TradeResultEvent], Awaitable[None] | None]) -> Callable: ...
+
+    def _effective_trade_protocol(self) -> str:
+        if self._trade_protocol == "auto":
+            raw = self.transport.server_build
+            server_build = raw if isinstance(raw, int) else 0
+            if server_build >= 6380:
+                if server_build > 6380:
+                    warned = getattr(self, "_auto_profile_warned", None)
+                    if warned is None:
+                        warned = set()
+                        self._auto_profile_warned = warned
+                    key = (id(self.transport), server_build)
+                    if key not in warned:
+                        warned.add(key)
+                        logger.warning(
+                            "unmodeled server_build %d; using build_6090 trade layout",
+                            server_build,
+                        )
+                return "build_6090"
+            if server_build == 0:
+                warned = getattr(self, "_auto_profile_warned", None)
+                if warned is None:
+                    warned = set()
+                    self._auto_profile_warned = warned
+                key = (id(self.transport), server_build)
+                if key not in warned:
+                    warned.add(key)
+                    logger.warning(
+                        "unmodeled server_build %d; using legacy trade layout",
+                        server_build,
+                    )
+            return "legacy"
+        return self._trade_protocol
 
     async def get_positions_and_orders(self) -> dict[str, RecordList]:
         """Fetch the current open positions and pending orders.
@@ -623,7 +657,7 @@ class _TradingMixin:
                 (PROP_F64, price_tp),
                 (PROP_U64, deviation),
                 # Build 6090 reserves 12 bytes here in observed captures.
-                *([(PROP_BYTES, bytes(12))] if self._trade_protocol == "build_6090" else []),
+                *([(PROP_BYTES, bytes(12))] if self._effective_trade_protocol() == "build_6090" else []),
                 (PROP_FIXED_STRING, comment[:32], 64),
                 (PROP_U64, position_id),
                 (PROP_U64, position_by),

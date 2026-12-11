@@ -76,6 +76,7 @@ class _OrderHelpersMixin:
             time_expiration: int = ...,
         ) -> TradeResult: ...
         async def get_positions(self) -> RecordList: ...
+        def _effective_trade_protocol(self) -> str: ...
 
     def _resolve_digits(self, symbol: str, digits: int | None) -> int:
         """Resolve digits from cache or explicit parameter."""
@@ -85,9 +86,7 @@ class _OrderHelpersMixin:
         return info.digits if info else 5
 
     def _market_trade_action(self) -> int:
-        if getattr(self, "_trade_protocol", "legacy") == "build_6090":
-            return TRADE_ACTION_MARKET_DEAL
-        return TRADE_ACTION_DEAL
+        return TRADE_ACTION_MARKET_DEAL if self._effective_trade_protocol() == "build_6090" else TRADE_ACTION_DEAL
 
     @staticmethod
     def _volume_to_lots(volume: float, precision: int = 8) -> int:
