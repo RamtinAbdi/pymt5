@@ -685,6 +685,126 @@ class TestOrderManagerHardening:
         assert order.state == OrderState.PENDING
         assert order.filled_volume == pytest.approx(0.0)
 
+    def test_sync_from_snapshot_creates_and_updates_real_schema_order(self) -> None:
+        mgr = OrderManager()
+        events: list[tuple[int, OrderState, OrderState]] = []
+        mgr.on_state_change(lambda o, old: events.append((o.order_id, old, o.state)))
+
+        def _decoded_order(values: dict[str, object]) -> dict[str, object]:
+            raw = _serialize_from_schema(ORDER_SCHEMA, ORDER_FIELD_NAMES, values)
+            return dict(zip(ORDER_FIELD_NAMES, SeriesCodec.parse(raw, ORDER_SCHEMA)))
+
+        partial = _decoded_order(
+            {
+                "trade_order": 900,
+                "trade_symbol": "EURUSD",
+                "order_type": ORDER_TYPE_BUY,
+                "price_order": 1.1,
+                "price_current": 1.102,
+                "price_sl": 1.09,
+                "price_tp": 1.13,
+                "volume_initial": 100_000_000,
+                "volume_current": 25_000_000,
+                "order_state": 3,
+                "comment": "partial snapshot",
+            }
+        )
+        mgr.sync_from_snapshot({"orders": [partial], "positions": []})
+        order = mgr.get_order(900)
+        assert order is not None
+        assert order.order_id == 900
+        assert order.symbol == "EURUSD"
+        assert order.order_type == ORDER_TYPE_BUY
+        assert order.volume == pytest.approx(1.0)
+        assert order.price == pytest.approx(1.1)
+        assert order.state == OrderState.PARTIALLY_FILLED
+        assert order.filled_volume == pytest.approx(0.75)
+        assert order.fill_price == pytest.approx(0.0)
+        assert order.sl == pytest.approx(1.09)
+        assert order.tp == pytest.approx(1.13)
+        assert order.comment == "partial snapshot"
+        assert order.raw["trade_order"] == 900
+        assert order.raw["volume_initial"] == 100_000_000
+        assert events == []
+
+        filled = _decoded_order(
+            {
+                "trade_order": 900,
+                "trade_symbol": "EURUSD",
+                "order_type": ORDER_TYPE_BUY,
+                "price_order": 1.1,
+                "price_current": 1.103,
+                "price_sl": 1.09,
+                "price_tp": 1.13,
+                "volume_initial": 100_000_000,
+                "volume_current": 0,
+                "order_state": 4,
+                "comment": "filled snapshot",
+            }
+        )
+        mgr.sync_from_snapshot({"orders": [filled], "positions": []})
+        assert order.state == OrderState.FILLED
+        assert order.filled_volume == pytest.approx(1.0)
+        assert order.comment == "filled snapshot"
+        assert events == [(900, OrderState.PARTIALLY_FILLED, OrderState.FILLED)]
+
+    def test_sync_from_snapshot_expires_only_nonterminal_absent_from_both_when_complete(
+        self,
+    ) -> None:
+        mgr = OrderManager()
+        events: list[tuple[int, OrderState, OrderState]] = []
+        mgr.on_state_change(lambda o, old: events.append((o.order_id, old, o.state)))
+        mgr.track_order(910, "EURUSD", ORDER_TYPE_BUY, 1.0, 1.1)
+        mgr.track_order(911, "EURUSD", ORDER_TYPE_BUY, 1.0, 1.1)
+        mgr.update_from_push({"order": 911, "order_state": 4})
+        mgr.track_order(912, "EURUSD", ORDER_TYPE_BUY, 1.0, 1.1)
+        mgr.track_order(913, "EURUSD", ORDER_TYPE_BUY, 1.0, 1.1)
+        events.clear()
+
+        mgr.sync_from_snapshot(
+            {
+                "orders": [{"trade_order": 913, "order_state": 1}],
+                "positions": [{"trade_order": 912, "price_open": 1.11}],
+            },
+            complete=True,
+        )
+        assert mgr.get_order(910).state == OrderState.EXPIRED
+        assert mgr.get_order(911).state == OrderState.FILLED
+        assert mgr.get_order(912).state == OrderState.PENDING
+        assert mgr.get_order(913).state == OrderState.PENDING
+        assert events == [(910, OrderState.PENDING, OrderState.EXPIRED)]
+
+    def test_sync_from_snapshot_incomplete_never_expires(self) -> None:
+        mgr = OrderManager()
+        events: list[tuple[int, OrderState, OrderState]] = []
+        mgr.on_state_change(lambda o, old: events.append((o.order_id, old, o.state)))
+        mgr.track_order(920, "EURUSD", ORDER_TYPE_BUY, 1.0, 1.1)
+        mgr.sync_from_snapshot({"orders": [], "positions": []})
+        assert mgr.get_order(920).state == OrderState.PENDING
+        mgr.sync_from_snapshot({})
+        assert mgr.get_order(920).state == OrderState.PENDING
+        assert events == []
+
+    def test_sync_from_snapshot_position_presence_filled_evidence_prevents_expiry(self) -> None:
+        mgr = OrderManager()
+        mgr.track_order(930, "EURUSD", ORDER_TYPE_BUY, 1.0, 1.1, raw={"volume_initial": 100_000_000})
+        mgr.sync_from_snapshot(
+            {
+                "orders": [],
+                "positions": [
+                    {"trade_order": 930, "trade_volume": 75_000_000, "price_open": 1.115, "profit": 12.5},
+                    {"trade_order": 9999, "trade_volume": 10_000_000, "price_open": 1.2},
+                ],
+            },
+            complete=True,
+        )
+        order = mgr.get_order(930)
+        assert order is not None
+        assert order.state == OrderState.PENDING
+        assert order.filled_volume == pytest.approx(0.75)
+        assert order.fill_price == pytest.approx(1.115)
+        assert mgr.get_order(9999) is None
+
 
 # =====================================================================
 # 28.8 (S4-09): Short body / truncation guards in _trading.py

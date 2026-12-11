@@ -287,6 +287,132 @@ class OrderManager:
         if order.state != old_state:
             self._fire_state_change(order, old_state)
 
+    def sync_from_snapshot(self, snapshot: dict[str, Any], *, complete: bool = False) -> None:
+        """Converge tracked orders from a ``get_positions_and_orders()`` snapshot.
+
+        Consumes ``{"positions": [...], "orders": [...]}`` (missing keys are
+        treated as empty lists), processing orders first, then positions,
+        then expiry. Feed fresh-session snapshots on build 6380 (in-session
+        cmd=4 data may be stale). With ``complete=True``, non-terminal orders
+        absent from both lists become ``EXPIRED``; an incomplete snapshot
+        never expires anything.
+        """
+        orders_list = snapshot.get("orders") or []
+        positions_list = snapshot.get("positions") or []
+        order_ids_seen: set[int] = set()
+        position_order_ids_seen: set[int] = set()
+
+        for record in orders_list:
+            if not isinstance(record, Mapping):
+                continue
+            try:
+                order_id = int(record.get("trade_order") or 0)
+            except (TypeError, ValueError):
+                continue
+            if not order_id:
+                continue
+            order_ids_seen.add(order_id)
+            existing = self._orders.get(order_id)
+            is_new = existing is None
+            if existing is None:
+                raw_initial = record.get("volume_initial")
+                initial_vol = _coerce_finite_float(raw_initial)
+                if initial_vol is None or initial_vol <= 0.0 or isinstance(raw_initial, bool):
+                    continue
+                if isinstance(raw_initial, int) and initial_vol >= 10_000.0:
+                    new_volume = initial_vol / 10**8
+                else:
+                    new_volume = initial_vol
+                if new_volume <= 0.0:
+                    continue
+                order = TrackedOrder(order_id=order_id, symbol="", order_type=0, volume=new_volume, price=0.0)
+                self._orders[order_id] = order
+            else:
+                order = existing
+            is_terminal = order.state in _TERMINAL_STATES
+            old_state = order.state
+
+            if record.get("trade_symbol") is not None:
+                order.symbol = str(record["trade_symbol"])
+            if record.get("order_type") is not None:
+                try:
+                    order.order_type = int(record["order_type"])
+                except (TypeError, ValueError):
+                    pass
+            price_order = _coerce_finite_float(record.get("price_order")) if "price_order" in record else None
+            if price_order is not None:
+                order.price = price_order
+
+            if not is_terminal:
+                if "order_state" in record:
+                    state_val: Any = record.get("order_state")
+                    try:
+                        mapped_state = _PUSH_STATE_MAP.get(state_val)
+                    except TypeError:
+                        mapped_state = None
+                    if mapped_state is not None:
+                        order.state = mapped_state
+                remaining: float | None = None
+                if "volume_current" in record:
+                    remaining = _resolve_push_volume(
+                        record.get("volume_current"), record.get("volume_initial"), order.volume
+                    )
+                    if remaining is not None:
+                        order.filled_volume = max(order.filled_volume, order.volume - remaining)
+                if remaining is None and order.state == OrderState.FILLED:
+                    order.filled_volume = order.volume
+
+            if "price_sl" in record:
+                sl_value = _coerce_finite_float(record.get("price_sl"))
+                if sl_value is not None:
+                    order.sl = sl_value
+            if "price_tp" in record:
+                tp_value = _coerce_finite_float(record.get("price_tp"))
+                if tp_value is not None:
+                    order.tp = tp_value
+            if record.get("comment") is not None:
+                order.comment = str(record["comment"])
+            order.raw.update(record)
+
+            if not is_new and not is_terminal and order.state != old_state:
+                self._fire_state_change(order, old_state)
+
+        for record in positions_list:
+            if not isinstance(record, Mapping):
+                continue
+            try:
+                pos_order_id = int(record.get("trade_order") or 0)
+            except (TypeError, ValueError):
+                continue
+            if not pos_order_id:
+                continue
+            position_order_ids_seen.add(pos_order_id)
+            pos_order = self._orders.get(pos_order_id)
+            if pos_order is None or pos_order.state in _TERMINAL_STATES:
+                continue
+            denominator = pos_order.raw.get("volume_initial")
+            if denominator is not None:
+                scaled = _resolve_push_volume(record.get("trade_volume"), denominator, pos_order.volume)
+            else:
+                scaled = pos_order.volume
+            if scaled is not None:
+                pos_order.filled_volume = max(pos_order.filled_volume, scaled)
+            if pos_order.fill_price == 0.0 and "price_open" in record:
+                open_price = _coerce_finite_float(record.get("price_open"))
+                if open_price is not None and open_price > 0.0:
+                    pos_order.fill_price = open_price
+
+        if not complete:
+            return
+        for tracked in list(self._orders.values()):
+            if tracked.state in _TERMINAL_STATES:
+                continue
+            if tracked.order_id in order_ids_seen or tracked.order_id in position_order_ids_seen:
+                continue
+            expiry_old_state = tracked.state
+            tracked.state = OrderState.EXPIRED
+            self._fire_state_change(tracked, expiry_old_state)
+
     # -- Query methods --
 
     def get_order(self, order_id: int) -> TrackedOrder | None:
