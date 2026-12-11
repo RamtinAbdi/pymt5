@@ -12,6 +12,7 @@ _calc_margin_raw.
 """
 
 import struct
+import time
 import zlib
 from collections import deque
 from unittest.mock import AsyncMock
@@ -29,7 +30,7 @@ from pymt5.constants import (
     CMD_SUBSCRIBE_BOOK,
     CMD_SUBSCRIBE_TICKS,
 )
-from pymt5.exceptions import ProtocolError
+from pymt5.exceptions import ProtocolError, ValidationError
 from pymt5.helpers import encode_utf16le
 from pymt5.protocol import get_series_size
 from pymt5.schemas import (
@@ -1298,6 +1299,105 @@ async def test_copy_ticks_range_with_data():
     client._tick_history_by_name["EURUSD"] = ticks
     result = await client.copy_ticks_range("EURUSD", 100, 200)
     assert len(result) >= 1
+
+
+@pytest.mark.parametrize("kind", ["from", "range"])
+async def test_copy_ticks_cold_wait_returns_seeded(kind: str):
+    """Cold cache + wait_seconds subscribes once, returns seeded tick, never unsubscribes."""
+    client = _make_client_with_symbols()
+    subscribe_calls: list[list[int]] = []
+    unsubscribe_calls: list[list[int]] = []
+
+    async def fake_subscribe(symbol_ids: list[int]) -> None:
+        subscribe_calls.append(list(symbol_ids))
+        client._tick_history_by_name["EURUSD"] = deque(
+            [
+                {
+                    "tick_time": 100,
+                    "tick_time_ms": 100000,
+                    "bid": 1.1,
+                    "ask": 1.2,
+                    "last": 0.0,
+                    "tick_volume": 0,
+                    "flags": 0,
+                    "symbol": "EURUSD",
+                }
+            ]
+        )
+
+    async def fake_unsubscribe(symbol_ids: list[int]) -> None:
+        unsubscribe_calls.append(list(symbol_ids))
+
+    client.subscribe_ticks = fake_subscribe  # type: ignore[method-assign]
+    client.unsubscribe_ticks = fake_unsubscribe  # type: ignore[method-assign]
+    if kind == "from":
+        result = await client.copy_ticks_from("EURUSD", 100, 10, wait_seconds=2.0)
+    else:
+        result = await client.copy_ticks_range("EURUSD", 100, 200, wait_seconds=2.0)
+    assert len(result) == 1
+    assert result[0]["bid"] == pytest.approx(1.1)
+    assert subscribe_calls == [[1]]
+    assert unsubscribe_calls == []
+
+
+@pytest.mark.parametrize("kind", ["from", "range"])
+async def test_copy_ticks_cold_default_returns_empty_without_subscribe(kind: str):
+    """Cold cache + default wait returns [] instantly without subscribing."""
+    client = _make_client_with_symbols()
+    subscribe_calls: list[list[int]] = []
+    unsubscribe_calls: list[list[int]] = []
+
+    async def fake_subscribe(symbol_ids: list[int]) -> None:
+        subscribe_calls.append(list(symbol_ids))
+
+    async def fake_unsubscribe(symbol_ids: list[int]) -> None:
+        unsubscribe_calls.append(list(symbol_ids))
+
+    client.subscribe_ticks = fake_subscribe  # type: ignore[method-assign]
+    client.unsubscribe_ticks = fake_unsubscribe  # type: ignore[method-assign]
+    start = time.monotonic()
+    if kind == "from":
+        result = await client.copy_ticks_from("EURUSD", 100, 10)
+    else:
+        result = await client.copy_ticks_range("EURUSD", 100, 200)
+    elapsed = time.monotonic() - start
+    assert result == []
+    assert subscribe_calls == []
+    assert unsubscribe_calls == []
+    assert elapsed < 0.5
+
+
+async def test_copy_ticks_cold_wait_timeout_returns_empty():
+    """Cold cache + wait with no seed returns [] after the deadline, subscribing once."""
+    client = _make_client_with_symbols()
+    subscribe_calls: list[list[int]] = []
+    unsubscribe_calls: list[list[int]] = []
+
+    async def fake_subscribe(symbol_ids: list[int]) -> None:
+        subscribe_calls.append(list(symbol_ids))
+
+    async def fake_unsubscribe(symbol_ids: list[int]) -> None:
+        unsubscribe_calls.append(list(symbol_ids))
+
+    client.subscribe_ticks = fake_subscribe  # type: ignore[method-assign]
+    client.unsubscribe_ticks = fake_unsubscribe  # type: ignore[method-assign]
+    start = time.monotonic()
+    result = await client.copy_ticks_from("EURUSD", 100, 10, wait_seconds=0.2)
+    elapsed = time.monotonic() - start
+    assert result == []
+    assert subscribe_calls == [[1]]
+    assert unsubscribe_calls == []
+    assert 0.15 <= elapsed < 0.2 + 0.5
+
+
+@pytest.mark.parametrize("wait_seconds", [-1, float("inf")])
+async def test_copy_ticks_invalid_wait_seconds(wait_seconds: float):
+    """Invalid wait_seconds raises ValidationError from both copy_ticks methods."""
+    client = _make_client_with_symbols()
+    with pytest.raises(ValidationError):
+        await client.copy_ticks_from("EURUSD", 100, 10, wait_seconds=wait_seconds)
+    with pytest.raises(ValidationError):
+        await client.copy_ticks_range("EURUSD", 100, 200, wait_seconds=wait_seconds)
 
 
 # ===========================================================================

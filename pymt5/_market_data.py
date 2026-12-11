@@ -8,6 +8,7 @@ are in :mod:`pymt5._currency`.
 from __future__ import annotations
 
 import asyncio
+import math
 import struct
 import time
 import zlib
@@ -780,17 +781,49 @@ class _MarketDataMixin(_CurrencyMixin):
         date_from: int | float | datetime,
         count: int,
         flags: int = COPY_TICKS_ALL,
+        *,
+        wait_seconds: float = 0.0,
     ) -> RecordList:
-        """Best-effort cached tick-history view built from cmd=8 pushes."""
+        """Best-effort cached tick-history view built from cmd=8 pushes.
+
+        Cache-backed (cmd=8 pushes only). When ``wait_seconds > 0`` and the
+        filtered cache is empty for a known symbol, subscribes to the symbol
+        (leaving the subscription in place) and polls the cache until data
+        arrives or the wait deadline passes.
+        """
+        if (
+            isinstance(wait_seconds, bool)
+            or not isinstance(wait_seconds, (int, float))
+            or not math.isfinite(wait_seconds)
+            or wait_seconds < 0
+            or wait_seconds > 30
+        ):
+            raise ValidationError(f"wait_seconds must be a finite value in [0, 30], got {wait_seconds!r}")
         if count <= 0:
             return []
-        history = await self._get_tick_history(symbol)
         from_ms = _coerce_timestamp_ms(date_from)
-        result = [
-            _to_copy_tick_record(tick)
-            for tick in history
-            if int(tick.get("tick_time_ms", 0) or 0) >= from_ms and _tick_matches_copy_flags(tick, flags)
-        ]
+
+        def _filtered(history: list[Record]) -> RecordList:
+            return [
+                _to_copy_tick_record(tick)
+                for tick in history
+                if int(tick.get("tick_time_ms", 0) or 0) >= from_ms and _tick_matches_copy_flags(tick, flags)
+            ]
+
+        result = _filtered(await self._get_tick_history(symbol))
+        if wait_seconds > 0 and not result:
+            symbol_id = await self._resolve_symbol_id(symbol)
+            if symbol_id is not None:
+                await self.subscribe_ticks([symbol_id])
+                deadline = time.monotonic() + wait_seconds
+                while True:
+                    result = _filtered(await self._get_tick_history(symbol))
+                    if result:
+                        break
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    await asyncio.sleep(min(0.05, remaining))
         return result[:count]
 
     async def copy_ticks_range(
@@ -799,18 +832,52 @@ class _MarketDataMixin(_CurrencyMixin):
         date_from: int | float | datetime,
         date_to: int | float | datetime,
         flags: int = COPY_TICKS_ALL,
+        *,
+        wait_seconds: float = 0.0,
     ) -> RecordList:
-        """Best-effort cached tick-range view built from cmd=8 pushes."""
+        """Best-effort cached tick-range view built from cmd=8 pushes.
+
+        Cache-backed (cmd=8 pushes only). When ``wait_seconds > 0`` and the
+        filtered cache is empty for a known symbol, subscribes to the symbol
+        (leaving the subscription in place) and polls the cache until data
+        arrives or the wait deadline passes.
+        """
+        if (
+            isinstance(wait_seconds, bool)
+            or not isinstance(wait_seconds, (int, float))
+            or not math.isfinite(wait_seconds)
+            or wait_seconds < 0
+            or wait_seconds > 30
+        ):
+            raise ValidationError(f"wait_seconds must be a finite value in [0, 30], got {wait_seconds!r}")
         history = await self._get_tick_history(symbol)
         from_ms = _coerce_timestamp_ms(date_from)
         to_ms = _coerce_timestamp_ms_end(date_to)
         if to_ms < from_ms:
             return []
-        return [
-            _to_copy_tick_record(tick)
-            for tick in history
-            if from_ms <= int(tick.get("tick_time_ms", 0) or 0) <= to_ms and _tick_matches_copy_flags(tick, flags)
-        ]
+
+        def _filtered(hist: list[Record]) -> RecordList:
+            return [
+                _to_copy_tick_record(tick)
+                for tick in hist
+                if from_ms <= int(tick.get("tick_time_ms", 0) or 0) <= to_ms and _tick_matches_copy_flags(tick, flags)
+            ]
+
+        result = _filtered(history)
+        if wait_seconds > 0 and not result:
+            symbol_id = await self._resolve_symbol_id(symbol)
+            if symbol_id is not None:
+                await self.subscribe_ticks([symbol_id])
+                deadline = time.monotonic() + wait_seconds
+                while True:
+                    result = _filtered(await self._get_tick_history(symbol))
+                    if result:
+                        break
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    await asyncio.sleep(min(0.05, remaining))
+        return result
 
     async def _get_tick_history(self, symbol: str) -> list[Record]:
         history = self._tick_history_by_name.get(symbol)
