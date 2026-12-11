@@ -611,7 +611,7 @@ class _TradingMixin:
             trade_action: Numeric trade action, such as market execution, pending
                 order placement, modification, removal, or position close-by.
             symbol: Symbol name, truncated to 32 characters for the wire format.
-            volume: Volume in MT5 integer units (lots multiplied by 10,000).
+            volume: Volume in MT5 integer units (lots multiplied by 10^8; 0.01 lot -> 1,000,000).
             digits: Number of decimal digits used for the symbol's prices.
             order: Pending-order ticket used by modification and removal actions.
             trade_type: Numeric order type.

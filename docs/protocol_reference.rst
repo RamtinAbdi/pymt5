@@ -543,8 +543,11 @@ header followed by bid and ask level arrays::
 Error Codes
 -----------
 
-Trade requests (cmd=12) return a ``retcode`` in the response indicating success
-or failure. The following table lists all ``TRADE_RETCODE_*`` constants:
+Trade requests (cmd=12) return a ``retcode`` in the response that is an ack, not
+an execution verdict on build 6380: retcode 0 alone does not prove execution.
+Reconcile via cmd=19 trade-result pushes and fresh-session
+positions/orders/deals state. The following table lists all
+``TRADE_RETCODE_*`` constants:
 
 .. list-table:: Trade Return Codes
    :header-rows: 1
@@ -653,8 +656,8 @@ or failure. The following table lists all ``TRADE_RETCODE_*`` constants:
 Volume Encoding
 ---------------
 
-MT5 uses integer volume encoding: the wire value is ``volume * 10000``. For
-example, 0.01 lots is transmitted as ``100``, and 1.0 lots as ``10000``. The
+MT5 uses integer volume encoding: the wire value is ``volume * 10**8``. For
+example, 0.01 lots is transmitted as ``1,000,000``, and 1.0 lots as ``100,000,000``. The
 pymt5 client handles this conversion transparently in trading helper methods.
 
 Rate Bar Format (cmd=11)

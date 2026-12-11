@@ -37,9 +37,9 @@ Choose the callback interface
        header plus legacy-sized ORDER/DEAL/POSITION records), selected
        automatically by server build and verified against real demo
        frames; other builds remain unverified. On build 6380, type 0 callbacks
-        expose ``orders``/``order`` (no ``flag_mask``/``transaction_type`` keys)
-        and type 2 ``balance_info`` exposes ``balance`` plus
-        ``wire_field_1``..``wire_field_5`` (no equity/margin keys).
+       expose ``orders``/``order`` (no ``flag_mask``/``transaction_type`` keys)
+       and type 2 ``balance_info`` exposes ``balance`` plus
+       ``wire_field_1``..``wire_field_5`` (no equity/margin keys).
    * - 14
      - ``on_account_update()``
      - An account dictionary containing balance/equity/margin fields.
@@ -50,8 +50,8 @@ Choose the callback interface
      - ``on_trade_result()``
      - An asynchronous trade-result dictionary with a nested ``result`` when
        the response is large enough. It does not replace reconciliation.
-        Build 6380 servers use the dedicated ``*_6380`` layouts, selected
-        by server build (legacy layout when the build is unknown).
+       Build 6380 servers use the dedicated ``*_6380`` layouts, selected
+       by server build (legacy layout when the build is unknown).
    * - 23
      - ``on_book_update()``
      - A list of depth-of-market records after book subscription.

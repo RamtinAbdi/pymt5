@@ -1,5 +1,7 @@
 # MT5 Demo 验收问题交接
 
+> Superseded historical snapshot (build 6320, read-only acceptance, 2026-11-14); see docs/trading.rst 6380 status table.
+
 - 日期：2026-11-14
 - 服务端：MT5 Web Terminal，bootstrap 报告 **build 6320**
 - 范围：连接、登录、只读查询、行情订阅、历史K线、迟到 ping、主动断线后的自动重连
@@ -46,6 +48,8 @@
 
 ## 3. P0：已确认的同 command 迟到响应串配
 
+> Annotation (2026-12): superseded by connection isolation, see changelog. This section is retained as historical build-6320 evidence only and does not claim the handoff item was fixed by this annotation.
+
 ### 3.1 脱敏实测过程
 
 在一个已登录 demo 连接上，仅使用无副作用的 ping：
@@ -88,6 +92,8 @@
 - 保持“交易结果未知”语义，不能把防串配修复宣传为服务端执行结果已知。
 
 ## 4. P1：tick 退订非零响应被忽略
+
+> Annotation (2026-12): superseded by connection isolation, see changelog. This section is retained as historical build-6320 evidence only and does not claim the handoff item was fixed by this annotation.
 
 ### 4.1 实测结果
 
@@ -179,6 +185,8 @@
 前两者已有登录状态/symbol detail 相关处理；`cmd=25` 当前没有明确的公开命令语义。建议结合私有前端快照和受控只读样本确认其含义，不要根据编号猜测，也不要将其当作请求响应。
 
 ## 8. 已通过或已有正面证据的项目
+
+> Annotation (2026-12): historical build-6320 evidence only; this passed-list is a superseded snapshot and is not a current build-6380 status claim.
 
 - build 6320 bootstrap：通过。
 - 登录/登出：通过。
