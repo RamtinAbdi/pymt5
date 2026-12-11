@@ -1197,3 +1197,38 @@ async def test_connect_propagates_cancellation_during_listener_detach_stop() -> 
             await connect_task
     mock_connect.assert_not_called()
     assert transport.state is TransportState.DISCONNECTED
+
+
+async def test_urgent_lane_jumps_queued_normal_frames() -> None:
+    transport = MT5WebSocketTransport("ws://offline.invalid", timeout=1.0)
+    transport.ws = _QueueWebSocket()
+    transport.is_ready = True
+    recorded: list[bytes] = []
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def tick_cb(res: CommandResult) -> None:
+        recorded.append(res.body)
+        if res.body == b"blocker":
+            started.set()
+            await release.wait()
+
+    async def urgent_cb(res: CommandResult) -> None:
+        recorded.append(res.body)
+
+    transport.on(CMD_TICK_PUSH, tick_cb)
+    transport.on(CMD_TRADE_RESULT_PUSH, urgent_cb)
+
+    # The blocker is dispatched first and becomes the in-flight item; it
+    # cannot be preempted, so it finishes first in both orderings.
+    await transport._dispatch(ResponseFrame(CMD_TICK_PUSH, 0, b"blocker"))
+    await asyncio.wait_for(started.wait(), timeout=1.0)
+    await transport._dispatch(ResponseFrame(CMD_TICK_PUSH, 0, b"t2"))
+    await transport._dispatch(ResponseFrame(CMD_TICK_PUSH, 0, b"t3"))
+    await transport._dispatch(ResponseFrame(CMD_TRADE_RESULT_PUSH, 0, b"u1"))
+    listener_task = transport._listener_task
+    assert listener_task is not None
+    release.set()
+    await listener_task
+
+    assert recorded == [b"blocker", b"t2", b"t3", b"u1"]
