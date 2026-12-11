@@ -94,8 +94,32 @@ _TRADE_PUSH_DONE_RETCODES = frozenset({0, TRADE_RETCODE_PLACED, TRADE_RETCODE_DO
 
 
 def _trade_push_matches(event: TradeResultEvent, comment: str) -> bool:
-    """Return True iff a flattened cmd=19 event matches ``comment`` with a DONE-family retcode."""
-    return event.comment == comment and event.retcode in _TRADE_PUSH_DONE_RETCODES
+    """Return True iff a cmd=19 event matches ``comment`` under the union rule.
+
+    All must hold: ``event.raw`` contains a non-empty ``"result"`` dict
+    (action-only bodies never match), ``event.retcode`` is in the
+    DONE-family set ``{0, PLACED, DONE, DONE_PARTIAL}``, and ``comment``
+    equals the action comment (``event.raw["action"]["comment"]`` when a
+    nested action section is present, or the flattened top-level
+    ``event.raw["comment"]`` -- the action section is flattened into the
+    top level by ``_parse_trade_result_payload``) or the flattened result
+    comment (``event.comment``). Never raises on missing/malformed raw
+    sections.
+    """
+    if event.retcode not in _TRADE_PUSH_DONE_RETCODES:
+        return False
+    raw: Any = event.raw
+    if not isinstance(raw, dict):
+        return False
+    result = raw.get("result")
+    if not isinstance(result, dict) or not result:
+        return False
+    action = raw.get("action")
+    if isinstance(action, dict) and action.get("comment") == comment:
+        return True
+    if raw.get("comment") == comment:
+        return True
+    return event.comment == comment
 
 
 class _TradingMixin:
@@ -189,11 +213,16 @@ class _TradingMixin:
     async def wait_for_trade_push(self, comment: str, timeout: float = 10.0) -> TradeResultEvent | None:
         """Wait for a cmd=19 trade-result push matching ``comment``.
 
-        Resolves with the ``TradeResultEvent`` only when the flattened
-        result comment matches and the retcode is in the DONE family
-        (0, PLACED, DONE, DONE_PARTIAL); returns ``None`` on timeout.
-        Raises ``ValueError`` on an empty/blank comment. Cmd=10 pushes
-        carry no retcode and are never used here.
+        Resolves with the ``TradeResultEvent`` only when
+        ``_trade_push_matches`` passes (union rule): ``event.raw`` contains
+        a non-empty ``"result"`` dict (result-required; action-only bodies
+        never match), the retcode is in the DONE family (0, PLACED, DONE,
+        DONE_PARTIAL), and ``comment`` equals the action comment
+        (``event.raw["action"]["comment"]`` when present, or the flattened
+        top-level ``event.raw["comment"]``) or the flattened result comment
+        (``event.comment``). Returns ``None`` on timeout. Raises
+        ``ValueError`` on an empty/blank comment. Cmd=10 pushes carry no
+        retcode and are never used here.
 
         Warning: on build 6380 a same-session cmd=4 poll returns the login
         snapshot, so polling ``get_positions_and_orders()`` in-session does

@@ -1369,7 +1369,7 @@ async def test_wait_for_trade_push_nonmatching_then_matching():
     action_data = _serialize_named(
         TRADE_RESULT_PUSH_6380_SCHEMA,
         TRADE_RESULT_PUSH_6380_FIELD_NAMES,
-        {"comment": "done6380"},
+        {"comment": "nope6380"},
     )
     resp_data = _serialize_named(
         TRADE_RESULT_RESPONSE_6380_SCHEMA,
@@ -1395,6 +1395,12 @@ async def test_wait_for_trade_push_action_only_no_match_no_crash():
     handler(CommandResult(command=CMD_TRADE_RESULT_PUSH, code=0, body=body[:240]))
     event = await task
     assert event is None
+    task = asyncio.create_task(client.wait_for_trade_push("gold6380", timeout=0.1))
+    await asyncio.sleep(0)
+    handler = client.transport.on.call_args[0][1]
+    handler(CommandResult(command=CMD_TRADE_RESULT_PUSH, code=0, body=body[:240]))
+    event = await task
+    assert event is None
 
 
 async def test_wait_for_trade_push_timeout_returns_none_and_unregisters():
@@ -1405,6 +1411,23 @@ async def test_wait_for_trade_push_timeout_returns_none_and_unregisters():
     handler = client.transport.on.call_args[0][1]
     event = await task
     assert event is None
+    client.transport.off.assert_called_once_with(CMD_TRADE_RESULT_PUSH, handler)
+    assert client._typed_trade_result_handlers == []
+
+
+async def test_wait_for_trade_push_action_comment_match_resolves():
+    client = _TradeWaitClient()
+    client.transport.server_build = 6380
+    task = asyncio.create_task(client.wait_for_trade_push("gold6380"))
+    await asyncio.sleep(0)
+    handler = client.transport.on.call_args[0][1]
+    body = _build_trade_result_push_body_6380_golden()
+    handler(CommandResult(command=CMD_TRADE_RESULT_PUSH, code=0, body=body))
+    event = await task
+    assert event is not None
+    assert event.retcode == 10009
+    assert event.raw["comment"] == "gold6380"
+    assert event.comment == "done6380"
     client.transport.off.assert_called_once_with(CMD_TRADE_RESULT_PUSH, handler)
     assert client._typed_trade_result_handlers == []
 
