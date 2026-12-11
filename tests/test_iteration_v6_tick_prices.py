@@ -69,6 +69,28 @@ def test_explicit_modes_cover_zero_sign_and_small_boundaries(mode: TickPriceMode
     assert parsed == pytest.approx(expected)
 
 
+@pytest.mark.parametrize(
+    ("symbol", "digits", "wire", "price"),
+    [
+        ("EURUSD", 5, 108160.0, 1.0816),
+        ("GBPUSD", 5, 127150.0, 1.2715),
+        ("USDJPY", 3, 150123.0, 150.123),
+        ("XAUUSD", 2, 372420.0, 3724.20),
+    ],
+)
+def test_scaling_matrix_auto_decisions(symbol: str, digits: int, wire: float, price: float) -> None:
+    for mode, expected in (("scaled", price), ("normalized", wire), ("auto", price)):
+        client = _client(symbol, digits, mode)  # type: ignore[arg-type]
+        ticks = client._parse_ticks(_tick_body(bid=wire))
+        assert ticks[0]["bid"] == pytest.approx(expected)
+
+
+def test_scaling_matrix_eurusd_offline_parse() -> None:
+    client = _client("EURUSD", 5)
+    ticks = client._parse_ticks(_tick_body(bid=108160.0))
+    assert ticks[0]["bid"] == pytest.approx(1.0816)
+
+
 def test_symbol_override_beats_global_mode_and_is_case_insensitive() -> None:
     client = _client("EURUSD", 5, "normalized", {"eurusd": "scaled"})
     client._symbols_by_id[2] = SymbolInfo(name="GBPUSD", symbol_id=2, digits=5)
