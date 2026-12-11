@@ -8,9 +8,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from pymt5._logging import get_logger
 from pymt5._validation import validate_price, validate_symbol_name, validate_volume
 from pymt5.constants import (
     ORDER_FILLING_FOK,
+    ORDER_FILLING_IOC,
+    ORDER_FILLING_RETURN,
     ORDER_TIME_GTC,
     ORDER_TYPE_BUY,
     ORDER_TYPE_BUY_LIMIT,
@@ -33,7 +36,23 @@ from pymt5.constants import (
 from pymt5.exceptions import ValidationError
 
 if TYPE_CHECKING:
-    from pymt5.types import RecordList, SymbolInfo, TradeResult
+    from pymt5.types import Record, RecordList, SymbolInfo, TradeResult
+
+logger = get_logger("pymt5.client")
+
+
+def _decode_filling_flags(flags: int | None) -> frozenset[int] | None:
+    """Decode trade_fill_flags bits to filling modes (parent-pinned decode)."""
+    if flags is None:
+        return None
+    modes: set[int] = set()
+    if flags & 1:
+        modes.add(ORDER_FILLING_FOK)
+    if flags & 2:
+        modes.add(ORDER_FILLING_RETURN)
+    if flags & 4:
+        modes.add(ORDER_FILLING_IOC)
+    return frozenset(modes) if modes else None
 
 
 class _OrderHelpersMixin:
@@ -48,6 +67,7 @@ class _OrderHelpersMixin:
     """
 
     _symbols: dict[str, SymbolInfo]
+    _full_symbols: dict[str, Record]
 
     if TYPE_CHECKING:
 
@@ -85,6 +105,25 @@ class _OrderHelpersMixin:
         info = self._symbols.get(symbol)
         return info.digits if info else 5
 
+    def _resolve_filling(self, symbol: str, filling: int | None) -> int:
+        """Resolve filling: explicit > decoded _full_symbols set > RETURN fallback."""
+        if filling is not None:
+            return filling
+        full_symbols = getattr(self, "_full_symbols", {}) or {}
+        record = full_symbols.get(symbol) if isinstance(full_symbols, dict) else None
+        flags = record.get("filling_mode") if record is not None else None
+        decoded = _decode_filling_flags(flags)
+        if decoded is not None:
+            if ORDER_FILLING_RETURN in decoded:
+                return ORDER_FILLING_RETURN
+            return min(decoded)
+        logger.warning(
+            "filling_mode unavailable for %s (flags=%r); falling back to ORDER_FILLING_RETURN(2)",
+            symbol,
+            flags,
+        )
+        return ORDER_FILLING_RETURN
+
     def _market_trade_action(self) -> int:
         return TRADE_ACTION_MARKET_DEAL if self._effective_trade_protocol() == "build_6090" else TRADE_ACTION_DEAL
 
@@ -112,7 +151,7 @@ class _OrderHelpersMixin:
         tp: float = 0.0,
         deviation: int = 0,
         comment: str = "",
-        filling: int = ORDER_FILLING_FOK,
+        filling: int | None = None,
         time_type: int = ORDER_TIME_GTC,
         expiration: int = 0,
         magic: int = 0,
@@ -131,6 +170,12 @@ class _OrderHelpersMixin:
             validate_price(price, "price")
             if trade_type in {ORDER_TYPE_BUY_STOP_LIMIT, ORDER_TYPE_SELL_STOP_LIMIT}:
                 validate_price(trigger_price, "trigger_price")
+        if filling is None:
+            resolved_filling = (
+                self._resolve_filling(symbol, None) if trade_action == TRADE_ACTION_PENDING else ORDER_FILLING_FOK
+            )
+        else:
+            resolved_filling = filling
         d = self._resolve_digits(symbol, digits)
         return await self.trade_request(
             action_id=action_id,
@@ -139,7 +184,7 @@ class _OrderHelpersMixin:
             volume=self._volume_to_lots(volume),
             digits=d,
             trade_type=trade_type,
-            type_filling=filling,
+            type_filling=resolved_filling,
             type_time=time_type,
             type_flags=type_flags,
             price_order=price,
@@ -233,7 +278,7 @@ class _OrderHelpersMixin:
         sl: float = 0.0,
         tp: float = 0.0,
         comment: str = "",
-        filling: int = ORDER_FILLING_FOK,
+        filling: int | None = None,
         time_type: int = ORDER_TIME_GTC,
         expiration: int = 0,
         digits: int | None = None,
@@ -269,7 +314,7 @@ class _OrderHelpersMixin:
         sl: float = 0.0,
         tp: float = 0.0,
         comment: str = "",
-        filling: int = ORDER_FILLING_FOK,
+        filling: int | None = None,
         time_type: int = ORDER_TIME_GTC,
         expiration: int = 0,
         digits: int | None = None,
@@ -305,7 +350,7 @@ class _OrderHelpersMixin:
         sl: float = 0.0,
         tp: float = 0.0,
         comment: str = "",
-        filling: int = ORDER_FILLING_FOK,
+        filling: int | None = None,
         time_type: int = ORDER_TIME_GTC,
         expiration: int = 0,
         digits: int | None = None,
@@ -341,7 +386,7 @@ class _OrderHelpersMixin:
         sl: float = 0.0,
         tp: float = 0.0,
         comment: str = "",
-        filling: int = ORDER_FILLING_FOK,
+        filling: int | None = None,
         time_type: int = ORDER_TIME_GTC,
         expiration: int = 0,
         digits: int | None = None,
@@ -378,7 +423,7 @@ class _OrderHelpersMixin:
         sl: float = 0.0,
         tp: float = 0.0,
         comment: str = "",
-        filling: int = ORDER_FILLING_FOK,
+        filling: int | None = None,
         time_type: int = ORDER_TIME_GTC,
         expiration: int = 0,
         digits: int | None = None,
@@ -438,7 +483,7 @@ class _OrderHelpersMixin:
         sl: float = 0.0,
         tp: float = 0.0,
         comment: str = "",
-        filling: int = ORDER_FILLING_FOK,
+        filling: int | None = None,
         time_type: int = ORDER_TIME_GTC,
         expiration: int = 0,
         digits: int | None = None,

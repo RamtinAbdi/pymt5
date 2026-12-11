@@ -14,6 +14,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from pymt5._logging import get_logger
+from pymt5._order_helpers import _decode_filling_flags
 from pymt5._parsers import (
     _coerce_optional_timestamp,
     _currencies_equal,
@@ -128,6 +129,7 @@ class _TradingMixin:
     # Attributes provided by MT5WebClient.__init__ / other mixins
     transport: MT5WebSocketTransport
     _symbols: dict[str, SymbolInfo]
+    _full_symbols: dict[str, Record]
     _last_error: tuple[int, str]
     _trade_protocol: str = "legacy"
     _auto_profile_warned: set[tuple[int, int]]
@@ -164,6 +166,7 @@ class _TradingMixin:
             fallback_rate: float,
         ) -> tuple[float, float] | None: ...
         def _resolve_digits(self, symbol: str, digits: int | None) -> int: ...
+        def _resolve_filling(self, symbol: str, filling: int | None) -> int: ...
         @staticmethod
         def _volume_to_lots(volume: float, precision: int = 8) -> int: ...
         def on_trade_result_event(self, callback: Callable[[TradeResultEvent], Awaitable[None] | None]) -> Callable: ...
@@ -706,6 +709,12 @@ class _TradingMixin:
         if requires_volume and volume <= 0:
             raise ValidationError(f"volume must be > 0 after scaling, got {raw_volume}")
         digits = self._resolve_digits(symbol, None) if symbol else 0
+        if "type_filling" not in request:
+            resolved_filling = (
+                self._resolve_filling(symbol, None) if trade_action == TRADE_ACTION_PENDING else ORDER_FILLING_FOK
+            )
+        else:
+            resolved_filling = int(request.get("type_filling") or 0)
         return await self.trade_request(
             action_id=int(request.get("action_id", request.get("request_id", 0)) or 0),
             trade_action=trade_action,
@@ -714,7 +723,7 @@ class _TradingMixin:
             digits=digits,
             order=int(request.get("order", 0) or 0),
             trade_type=order_type,
-            type_filling=int(request.get("type_filling", ORDER_FILLING_FOK) or 0),
+            type_filling=resolved_filling,
             type_time=int(request.get("type_time", ORDER_TIME_GTC) or 0),
             type_flags=int(request.get("type_flags", 0) or 0),
             type_reason=int(request.get("type_reason", 0) or 0),
@@ -811,6 +820,12 @@ class _TradingMixin:
         if order_type in {ORDER_TYPE_BUY_STOP_LIMIT, ORDER_TYPE_SELL_STOP_LIMIT}:
             price_order = stoplimit
             price_trigger = price
+        if "type_filling" not in request:
+            resolved_filling = (
+                self._resolve_filling(symbol, None) if action == TRADE_ACTION_PENDING else ORDER_FILLING_FOK
+            )
+        else:
+            resolved_filling = int(request.get("type_filling") or 0)
         return {
             "action": action,
             "symbol": symbol,
@@ -821,7 +836,7 @@ class _TradingMixin:
             "price_trigger": price_trigger,
             "sl": float(request.get("sl", 0.0) or 0.0),
             "tp": float(request.get("tp", 0.0) or 0.0),
-            "type_filling": int(request.get("type_filling", ORDER_FILLING_FOK) or 0),
+            "type_filling": resolved_filling,
             "type_time": int(request.get("type_time", ORDER_TIME_GTC) or 0),
             "expiration": _coerce_optional_timestamp(request.get("expiration")),
             "position": int(request.get("position", 0) or 0),
@@ -882,7 +897,10 @@ class _TradingMixin:
             )
         fill_flags = int(symbol_info.get("filling_mode", 0) or 0)
         type_filling = int(request.get("type_filling", ORDER_FILLING_FOK) or 0)
-        if fill_flags and type_filling not in {0, 1, 2}:
+        supported_fillings = _decode_filling_flags(fill_flags)
+        # Unknown flags (decode None, incl. flags=0/missing) are permissive:
+        # skip only the filling rejection; other validations still run.
+        if supported_fillings is not None and type_filling not in supported_fillings:
             return TRADE_RETCODE_INVALID_FILL, TRADE_RETCODE_DESCRIPTIONS[TRADE_RETCODE_INVALID_FILL]
         price_check = await self._resolve_order_check_price(request, symbol_info)
         if not math.isfinite(price_check) or price_check <= 0.0:

@@ -13,11 +13,13 @@ _detect_close_direction.
 """
 
 import asyncio
+import logging
 import struct
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from pymt5._order_helpers import _decode_filling_flags
 from pymt5._parsers import _normalize_full_symbol_record
 from pymt5.client import MT5WebClient
 from pymt5.constants import (
@@ -25,6 +27,8 @@ from pymt5.constants import (
     CMD_GET_TRADE_HISTORY,
     CMD_TRADE_REQUEST,
     ORDER_FILLING_FOK,
+    ORDER_FILLING_IOC,
+    ORDER_FILLING_RETURN,
     ORDER_TIME_SPECIFIED,
     ORDER_TIME_SPECIFIED_DAY,
     ORDER_TYPE_BUY,
@@ -2704,3 +2708,225 @@ async def test_history_deals_get_no_filter():
     )
     result = await client.history_deals_get()
     assert len(result) == 2
+
+
+# =====================================================================
+# Plan 008 Step 3: filling decode / resolution, order_send, order_check
+# =====================================================================
+
+
+@pytest.mark.parametrize(
+    ("flags", "expected"),
+    [
+        (7, frozenset({ORDER_FILLING_FOK, ORDER_FILLING_IOC, ORDER_FILLING_RETURN})),
+        (4, frozenset({ORDER_FILLING_IOC})),
+        (3, frozenset({ORDER_FILLING_FOK, ORDER_FILLING_RETURN})),
+        (1, frozenset({ORDER_FILLING_FOK})),
+        (0, None),
+        (None, None),
+        (8, None),
+        (15, frozenset({ORDER_FILLING_FOK, ORDER_FILLING_IOC, ORDER_FILLING_RETURN})),
+    ],
+)
+def test_decode_filling_flags_pinned(flags, expected):
+    """Parent-pinned decode: bit0=FOK, bit1=RETURN, bit2=IOC; beyond ignored."""
+    assert _decode_filling_flags(flags) == expected
+
+
+def _capture_trade_request(client):
+    client.trade_request = AsyncMock(return_value=MagicMock())
+    return client.trade_request
+
+
+async def test_pending_default_filling_resolves_return_when_supported():
+    client = _make_client()
+    client._full_symbols = {"EURUSD": {"filling_mode": 3}}
+    mock = _capture_trade_request(client)
+    await client.buy_limit("EURUSD", 0.01, 1.1)
+    assert mock.call_args.kwargs["type_filling"] == ORDER_FILLING_RETURN
+
+
+async def test_pending_default_filling_resolves_lowest_when_return_absent():
+    client = _make_client()
+    client._full_symbols = {"EURUSD": {"filling_mode": 4}}
+    mock = _capture_trade_request(client)
+    await client.buy_limit("EURUSD", 0.01, 1.1)
+    assert mock.call_args.kwargs["type_filling"] == ORDER_FILLING_IOC
+
+
+async def test_pending_explicit_filling_zero_wins_over_supported_return():
+    client = _make_client()
+    client._full_symbols = {"EURUSD": {"filling_mode": 3}}
+    mock = _capture_trade_request(client)
+    await client.buy_limit("EURUSD", 0.01, 1.1, filling=ORDER_FILLING_FOK)
+    assert mock.call_args.kwargs["type_filling"] == ORDER_FILLING_FOK
+
+
+async def test_pending_missing_flags_fallback_return_with_warning(caplog):
+    client = _make_client()
+    client._full_symbols = {}
+    mock = _capture_trade_request(client)
+    with caplog.at_level(logging.WARNING, logger="pymt5.client"):
+        await client.buy_limit("EURUSD", 0.01, 1.1)
+    assert mock.call_args.kwargs["type_filling"] == ORDER_FILLING_RETURN
+    assert any(
+        "EURUSD" in record.getMessage() and "flags=None" in record.getMessage()
+        for record in caplog.records
+        if record.levelno == logging.WARNING
+    )
+
+
+async def test_order_send_absent_pending_resolves_return_fallback():
+    client = _make_client()
+    client._full_symbols = {}
+    mock = _capture_trade_request(client)
+    await client.order_send(
+        {
+            "action": TRADE_ACTION_PENDING,
+            "symbol": "EURUSD",
+            "volume": 0.1,
+            "type": ORDER_TYPE_BUY_LIMIT,
+            "price": 1.1,
+        }
+    )
+    assert mock.call_args.kwargs["type_filling"] == ORDER_FILLING_RETURN
+
+
+async def test_order_send_absent_deal_resolves_fok():
+    client = _make_client()
+    client._full_symbols = {"EURUSD": {"filling_mode": 3}}
+    mock = _capture_trade_request(client)
+    await client.order_send(
+        {
+            "action": TRADE_ACTION_DEAL,
+            "symbol": "EURUSD",
+            "volume": 0.1,
+            "type": ORDER_TYPE_BUY,
+            "price": 1.1,
+        }
+    )
+    assert mock.call_args.kwargs["type_filling"] == ORDER_FILLING_FOK
+
+
+async def test_order_send_explicit_zero_pending_preserved():
+    client = _make_client()
+    client._full_symbols = {"EURUSD": {"filling_mode": 3}}
+    mock = _capture_trade_request(client)
+    await client.order_send(
+        {
+            "action": TRADE_ACTION_PENDING,
+            "symbol": "EURUSD",
+            "volume": 0.1,
+            "type": ORDER_TYPE_BUY_LIMIT,
+            "price": 1.1,
+            "type_filling": ORDER_FILLING_FOK,
+        }
+    )
+    assert mock.call_args.kwargs["type_filling"] == ORDER_FILLING_FOK
+
+
+def test_normalize_absent_pending_resolves_return():
+    client = _make_client()
+    client._full_symbols = {"EURUSD": {"filling_mode": 3}}
+    normalized = client._normalize_order_request(
+        {
+            "action": TRADE_ACTION_PENDING,
+            "symbol": "EURUSD",
+            "volume": 0.1,
+            "type": ORDER_TYPE_BUY_LIMIT,
+            "price": 1.1,
+        }
+    )
+    assert normalized["type_filling"] == ORDER_FILLING_RETURN
+
+
+def test_normalize_absent_deal_resolves_fok():
+    client = _make_client()
+    client._full_symbols = {"EURUSD": {"filling_mode": 3}}
+    normalized = client._normalize_order_request(
+        {
+            "action": TRADE_ACTION_DEAL,
+            "symbol": "EURUSD",
+            "volume": 0.1,
+            "type": ORDER_TYPE_BUY,
+            "price": 1.1,
+        }
+    )
+    assert normalized["type_filling"] == ORDER_FILLING_FOK
+
+
+def test_normalize_explicit_zero_pending_preserved():
+    client = _make_client()
+    client._full_symbols = {"EURUSD": {"filling_mode": 3}}
+    normalized = client._normalize_order_request(
+        {
+            "action": TRADE_ACTION_PENDING,
+            "symbol": "EURUSD",
+            "volume": 0.1,
+            "type": ORDER_TYPE_BUY_LIMIT,
+            "price": 1.1,
+            "type_filling": ORDER_FILLING_FOK,
+        }
+    )
+    assert normalized["type_filling"] == ORDER_FILLING_FOK
+
+
+async def test_order_check_rejects_filling_outside_known_set():
+    client = _make_client()
+    client.symbol_info = AsyncMock(return_value=_mock_symbol_info_record(filling_mode=3))
+    client.symbol_info_tick = MagicMock(return_value={"ask": 1.1, "bid": 1.09})
+    request = {
+        "action": TRADE_ACTION_DEAL,
+        "symbol": "EURUSD",
+        "type": ORDER_TYPE_BUY,
+        "volume": 1.0,
+        "type_filling": ORDER_FILLING_IOC,
+        "price_order": 1.1,
+    }
+    retcode, _ = await client._validate_order_check_request(request)
+    assert retcode == TRADE_RETCODE_INVALID_FILL
+
+
+async def test_order_check_accepts_filling_in_known_set():
+    client = _make_client()
+    client.symbol_info = AsyncMock(return_value=_mock_symbol_info_record(filling_mode=4))
+    client.symbol_info_tick = MagicMock(return_value={"ask": 1.1, "bid": 1.09})
+    request = {
+        "action": TRADE_ACTION_DEAL,
+        "symbol": "EURUSD",
+        "type": ORDER_TYPE_BUY,
+        "volume": 1.0,
+        "type_filling": ORDER_FILLING_IOC,
+        "price_order": 1.1,
+    }
+    retcode, _ = await client._validate_order_check_request(request)
+    assert retcode == 0
+
+
+async def test_order_check_permissive_when_flags_unknown():
+    # flags=0 decodes to None (unknown) => no filling rejection at all.
+    client = _make_client()
+    client.symbol_info = AsyncMock(return_value=_mock_symbol_info_record(filling_mode=0))
+    client.symbol_info_tick = MagicMock(return_value={"ask": 1.1, "bid": 1.09})
+    request = {
+        "action": TRADE_ACTION_DEAL,
+        "symbol": "EURUSD",
+        "type": ORDER_TYPE_BUY,
+        "volume": 1.0,
+        "type_filling": 99,
+        "price_order": 1.1,
+    }
+    retcode, _ = await client._validate_order_check_request(request)
+    assert retcode == 0
+
+
+def test_resolve_filling_bare_trading_mixin_without_full_symbols():
+    from pymt5._order_helpers import _OrderHelpersMixin
+    from pymt5._trading import _TradingMixin
+
+    obj = object.__new__(_TradingMixin)
+    assert getattr(obj, "_full_symbols", None) is None
+    # The resolver lives on _OrderHelpersMixin (stubbed on _TradingMixin for
+    # the combined client); invoke it unbound on the bare instance to prove
+    # the getattr guard falls back to RETURN without AttributeError.
+    assert _OrderHelpersMixin._resolve_filling(obj, "EURUSD", None) == ORDER_FILLING_RETURN

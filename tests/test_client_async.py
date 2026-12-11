@@ -659,7 +659,7 @@ async def test_order_send_maps_stop_limit_request():
         digits=5,
         order=0,
         trade_type=ORDER_TYPE_BUY_STOP_LIMIT,
-        type_filling=0,
+        type_filling=2,
         type_time=0,
         type_flags=0,
         type_reason=0,

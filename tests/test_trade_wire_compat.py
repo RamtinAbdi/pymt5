@@ -9,6 +9,8 @@ import pytest
 from pymt5 import TRADE_ACTION_MARKET_DEAL, MT5WebClient
 from pymt5.constants import (
     CMD_TRADE_REQUEST,
+    ORDER_FILLING_FOK,
+    ORDER_FILLING_RETURN,
     ORDER_TYPE_BUY,
     ORDER_TYPE_BUY_LIMIT,
     ORDER_TYPE_SELL,
@@ -395,8 +397,8 @@ async def test_order_check_market_action_validation_and_margin(action: int, volu
 
 
 async def test_buy_limit_default_payload_filling_at_96() -> None:
-    # Characterization (pre-Step 3): default filling is FOK(0) at offset 96,
-    # even with a populated _full_symbols record (flags=3).
+    # Step 3: decoded flags=3 ({FOK, RETURN}) default resolves to RETURN(2)
+    # at offset 96.
     client = make_client()
     client._full_symbols["EURUSD"] = {"filling_mode": 3}
     await client.buy_limit("EURUSD", 0.01, 1.1)
@@ -404,7 +406,18 @@ async def test_buy_limit_default_payload_filling_at_96() -> None:
     assert struct.unpack_from("<I", payload, 4)[0] == TRADE_ACTION_PENDING
     assert struct.unpack_from("<I", payload, 80)[0] == 5
     assert struct.unpack_from("<I", payload, 92)[0] == ORDER_TYPE_BUY_LIMIT
-    assert struct.unpack_from("<I", payload, 96)[0] == 0
+    assert struct.unpack_from("<I", payload, 96)[0] == ORDER_FILLING_RETURN
+
+
+async def test_buy_limit_explicit_fok_payload_at_96() -> None:
+    # Explicit filling=0 always wins over the decoded supported set.
+    client = make_client()
+    client._full_symbols["EURUSD"] = {"filling_mode": 3}
+    await client.buy_limit("EURUSD", 0.01, 1.1, filling=ORDER_FILLING_FOK)
+    payload = payload_for(client)
+    assert struct.unpack_from("<I", payload, 80)[0] == 5
+    assert struct.unpack_from("<I", payload, 92)[0] == ORDER_TYPE_BUY_LIMIT
+    assert struct.unpack_from("<I", payload, 96)[0] == ORDER_FILLING_FOK
 
 
 async def test_cancel_pending_order_payload_complete_offsets() -> None:
