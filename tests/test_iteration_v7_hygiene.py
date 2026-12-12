@@ -105,7 +105,11 @@ def test_release_tag_subprocess_strips_coverage_env(
     tmp_path: Path,
 ) -> None:
     """B-01 / 29.7: run_guard must strip COV_CORE_* and COVERAGE_* env vars from subprocesses."""
-    from tests import test_release_tag
+    module_path = Path(__file__).resolve().with_name("test_release_tag.py")
+    spec = importlib.util.spec_from_file_location("test_release_tag", module_path)
+    assert spec is not None and spec.loader is not None
+    test_release_tag = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(test_release_tag)
 
     captured_envs: list[dict[str, str]] = []
 
