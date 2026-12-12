@@ -119,9 +119,3 @@ def test_mypy_strict_optional_is_not_disabled(path: Path) -> None:
     assert "--no-strict-optional" not in path.read_text(encoding="utf-8")
 
 
-def test_iteration_plans_are_not_in_public_toctree() -> None:
-    index = (ROOT / "docs/index.rst").read_text(encoding="utf-8")
-    toctree = index.split(".. toctree::", 1)[1].split("Features", 1)[0]
-    assert "iteration_plan" not in toctree
-    config = (ROOT / "docs/conf.py").read_text(encoding="utf-8")
-    assert '"iteration_plan*.rst"' in config

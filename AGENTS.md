@@ -21,7 +21,7 @@ Target Python is 3.11+. Use 4-space indentation, type hints, and small, direct d
 
 ## Testing Guidelines
 
-Tests use `pytest` with `pytest-asyncio` in auto mode. Add tests under `tests/` using `test_*.py` filenames and `test_*` function names. Prefer offline unit tests with mocked transport behavior; CI runs coverage collection, but there is no fixed coverage threshold in config. Reserve `scripts/live_test*.py` for manual broker validation, not automated test coverage.
+Tests use `pytest` with `pytest-asyncio` in auto mode. Add tests under `tests/` using `test_*.py` filenames and `test_*` function names. Prefer offline unit tests with mocked transport behavior; CI runs coverage collection, but there is no fixed coverage threshold in config. Reserve `scripts/demo_tick_probe.py` (and `tests/test_integration.py` in CI) for manual broker validation, not automated test coverage.
 
 ## Commit & Pull Request Guidelines
 

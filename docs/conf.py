@@ -54,8 +54,6 @@ exclude_patterns = [
     ".DS_Store",
     # Chinese sources are built as a separate site rooted at docs/zh_CN.
     "zh_CN",
-    # Internal historical plans remain in the source tree, not the public site.
-    "iteration_plan*.rst",
 ]
 source_suffix = {".rst": "restructuredtext"}
 

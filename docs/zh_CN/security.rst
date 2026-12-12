@@ -43,7 +43,7 @@ pymt5 是基于 MetaTrader 5 Web Terminal 协议逆向分析的非官方客户�
 --------
 
 使用环境变量或经过批准的密钥管理系统，不要在源代码中写入字面量。在线 integration
-测试、 ``scripts/live_test*.py`` 和 ``scripts/demo_tick_probe.py`` 使用：
+测试和 ``scripts/demo_tick_probe.py`` 使用：
 
 - ``PYMT5_SERVER``：已获授权的 WebSocket 地址；
 - ``PYMT5_LOGIN``：数字 login；
@@ -60,7 +60,7 @@ pymt5 是基于 MetaTrader 5 Web Terminal 协议逆向分析的非官方客户�
    ``PYMT5_LOGIN`` 和 ``PYMT5_PASSWORD`` 加载 ``SERVER``、``LOGIN`` 和
    ``PASSWORD``。运行示例前，必须在进程环境中设置全部三个变量，且
    ``PYMT5_LOGIN`` 必须包含整数。示例不会隐式加载 ``.env`` 文件。
-   ``scripts/live_test*.py`` 也使用相同的三个环境变量。不要发布含有真实值的终端输出。
+   不要发布含有真实值的终端输出。
 
 避免把密码放在命令行参数、URL、shell 历史、源代码、notebook 单元格或异常消息中。
 任何已提交、粘贴到报告中或以其他方式泄露的凭据都应立即轮换；在后续提交中删除它，

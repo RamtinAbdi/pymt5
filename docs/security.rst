@@ -54,7 +54,7 @@ Credential handling
 -------------------
 
 Use environment variables or an approved secret manager rather than source
-literals. The live integration tests, ``scripts/live_test*.py``, and
+literals. The live integration tests and
 ``scripts/demo_tick_probe.py`` use:
 
 - ``PYMT5_SERVER`` for the authorized WebSocket endpoint;
@@ -74,8 +74,7 @@ live job is ever required; the default CI does not need live credentials.
    ``PASSWORD`` from ``PYMT5_SERVER``, ``PYMT5_LOGIN``, and ``PYMT5_PASSWORD``
    through ``os.environ``. Set all three variables in the process environment
    before running an example; ``PYMT5_LOGIN`` must contain an integer. The
-   examples do not implicitly load ``.env`` files. The ``scripts/live_test*.py``
-   files use the same three environment variables. Do not publish terminal
+   examples do not implicitly load ``.env`` files. Do not publish terminal
    output containing real values.
 
 Avoid putting passwords in command-line arguments, URLs, shell history, source
