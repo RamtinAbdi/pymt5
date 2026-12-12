@@ -370,7 +370,7 @@ async def test_example_04_trading_guards_none_info_and_empty_bars(
             calls.append("buy_market")
             return "unexpected"
 
-    monkeypatch.setattr(mod, "MT5WebClient", FakeClient)
+    monkeypatch.setattr(sys.modules["_common"], "MT5WebClient", FakeClient)
     await mod.main()
     assert calls == []
 
@@ -389,7 +389,7 @@ async def test_example_04_refuses_to_run_without_demo_opt_in(
             constructed.append(self)
             raise AssertionError("MT5WebClient must not be constructed when the demo opt-in is unset")
 
-    monkeypatch.setattr(mod, "MT5WebClient", SentinelClient)
+    monkeypatch.setattr(sys.modules["_common"], "MT5WebClient", SentinelClient)
     await mod.main()
     assert constructed == []
 
@@ -408,7 +408,7 @@ async def test_example_07_refuses_to_run_without_demo_opt_in(
             constructed.append(self)
             raise AssertionError("MT5WebClient must not be constructed when the demo opt-in is unset")
 
-    monkeypatch.setattr(mod, "MT5WebClient", SentinelClient)
+    monkeypatch.setattr(sys.modules["_common"], "MT5WebClient", SentinelClient)
     await mod.main()
     assert constructed == []
 
@@ -512,7 +512,7 @@ async def test_examples_sltp_respects_buy_and_sell_direction(
         async def close_position(self, *_args: Any, **_kwargs: Any) -> str:
             return "ok"
 
-    monkeypatch.setattr(mod, "MT5WebClient", FakeClient)
+    monkeypatch.setattr(sys.modules["_common"], "MT5WebClient", FakeClient)
     await mod.main()
 
     if expect_buy is None:
@@ -597,7 +597,7 @@ async def test_example_02_spreads_protocol_error_continues(
                 }
             ]
 
-    monkeypatch.setattr(mod, "MT5WebClient", FakeClient)
+    monkeypatch.setattr(sys.modules["_common"], "MT5WebClient", FakeClient)
     caplog.set_level(logging.INFO)
     await mod.main()
     assert calls.index("get_spreads") < calls.index("get_full_symbol_info")
@@ -684,7 +684,7 @@ async def test_example_06_push_callbacks_wire_fields_and_absent_greeks(
         async def subscribe_book_by_name(self, _watch: Any) -> None:
             return None
 
-    monkeypatch.setattr(mod, "MT5WebClient", FakeClient)
+    monkeypatch.setattr(sys.modules["_common"], "MT5WebClient", FakeClient)
     monkeypatch.setattr(mod, "LISTEN_SECONDS", 0)
     caplog.set_level(logging.INFO)
     await mod.main()

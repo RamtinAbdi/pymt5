@@ -9,16 +9,17 @@ Demonstrates:
 import asyncio
 import logging
 import os
+import sys
 
 os.environ.setdefault("NO_PROXY", "*")
 os.environ.setdefault("no_proxy", "*")
 
-from pymt5 import MT5WebClient, AuthenticationError, MT5ConnectionError, PyMT5Error
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _common import connect_client, run
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 log = logging.getLogger("example05")
 
-SERVER = os.environ["PYMT5_SERVER"]
 LOGIN = int(os.environ["PYMT5_LOGIN"])
 PASSWORD = os.environ["PYMT5_PASSWORD"]
 
@@ -27,8 +28,7 @@ LISTEN_SECONDS = 15
 
 
 async def main():
-  try:
-    async with MT5WebClient(uri=SERVER, timeout=30) as client:
+    async with connect_client() as client:
         await client.login(login=LOGIN, password=PASSWORD)
         await client.load_symbols()
         log.info("Logged in, symbols loaded")
@@ -74,13 +74,7 @@ async def main():
         log.info(f"Received {book_updates} book updates total")
 
     log.info("Done")
-  except MT5ConnectionError as e:
-    log.error(f"Connection failed: {e}")
-  except AuthenticationError as e:
-    log.error(f"Login failed: {e}")
-  except PyMT5Error as e:
-    log.error(f"MT5 error: {e}")
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    run(main())
