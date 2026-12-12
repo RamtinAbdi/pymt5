@@ -6,20 +6,7 @@ ANALYSIS_DIR = os.path.abspath(
     os.environ.get("PYMT5_ANALYSIS_DIR", os.path.dirname(os.path.abspath(__file__)))
 )
 
-def load_js(filename):
-    with open(os.path.join(ANALYSIS_DIR, filename), 'r', encoding='utf-8') as f:
-        return f.read()
-
-def semi_demin(code):
-    code = code.replace(';', ';\n')
-    code = code.replace('{', '{\n')
-    code = code.replace('}', '}\n')
-    return code
-
-def extract_context(text, pos, before=300, after=1500):
-    start = max(0, pos - before)
-    end = min(len(text), pos + after)
-    return text[start:end]
+from _common import extract_context, load_js, semi_demin
 
 def analyze_enc_dec():
     """Find enc/dec/initKey functions."""

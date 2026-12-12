@@ -6,28 +6,7 @@ ANALYSIS_DIR = os.path.abspath(
     os.environ.get("PYMT5_ANALYSIS_DIR", os.path.dirname(os.path.abspath(__file__)))
 )
 
-def load_js(filename):
-    with open(os.path.join(ANALYSIS_DIR, filename), 'r', encoding='utf-8') as f:
-        return f.read()
-
-def semi_demin(code):
-    """Very basic de-minification for readability."""
-    code = code.replace(';', ';\n')
-    code = code.replace('{', '{\n')
-    code = code.replace('}', '}\n')
-    return code
-
-def extract_context(text, pattern, context=600):
-    results = []
-    for m in re.finditer(pattern, text):
-        start = max(0, m.start() - context)
-        end = min(len(text), m.end() + context)
-        results.append({
-            'match': m.group(),
-            'context': text[start:end],
-            'pos': m.start()
-        })
-    return results
+from _common import extract_around as extract_context, load_js, semi_demin
 
 def analyze_websocket_transport():
     """Analyze BBEi3ZNU.js for WebSocket transport layer."""
