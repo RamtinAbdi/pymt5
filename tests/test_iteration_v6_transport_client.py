@@ -7,6 +7,7 @@ import struct
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from conftest import FakeWebSocket
 
 from pymt5.client import MT5WebClient
 from pymt5.constants import (
@@ -25,24 +26,6 @@ from pymt5.exceptions import MT5ConnectionError, MT5TimeoutError, SessionError
 from pymt5.protocol import ResponseFrame, SeriesCodec
 from pymt5.transport import CommandResult, MT5WebSocketTransport, TransportState
 from pymt5.types import SymbolInfo
-
-
-class _WebSocket:
-    def __init__(self) -> None:
-        self.close = AsyncMock()
-        self.send = AsyncMock()
-
-    def __aiter__(self):
-        return self
-
-    async def __anext__(self):
-        await asyncio.Event().wait()
-        raise StopAsyncIteration
-
-
-class _EmptyWebSocket(_WebSocket):
-    async def __anext__(self):
-        raise StopAsyncIteration
 
 
 def _tick_body(*, symbol_id: int = 1, bid: float = 1.1, ask: float = 1.2) -> bytes:
@@ -86,7 +69,7 @@ def _book_body(symbol_id: int = 1) -> bytes:
 )
 async def test_bootstrap_failures_release_socket_and_recv_task(result: CommandResult, match: str) -> None:
     transport = MT5WebSocketTransport("ws://offline.invalid")
-    ws = _WebSocket()
+    ws = FakeWebSocket(messages=[], block_when_empty=True)
     transport._send_raw = AsyncMock(return_value=result)  # type: ignore[method-assign]
 
     with (
@@ -116,7 +99,7 @@ async def test_websocket_open_failure_resets_state() -> None:
 
 async def test_cancellation_during_bootstrap_releases_resources() -> None:
     transport = MT5WebSocketTransport("ws://offline.invalid")
-    ws = _WebSocket()
+    ws = FakeWebSocket(messages=[], block_when_empty=True)
     bootstrap_started = asyncio.Event()
 
     async def wait_for_bootstrap(*args, **kwargs):
@@ -140,7 +123,7 @@ async def test_cancellation_during_bootstrap_releases_resources() -> None:
 
 async def test_connect_cleanup_error_does_not_mask_bootstrap_error() -> None:
     transport = MT5WebSocketTransport("ws://offline.invalid")
-    ws = _WebSocket()
+    ws = FakeWebSocket(messages=[], block_when_empty=True)
     ws.close.side_effect = RuntimeError("close failed")
     transport._send_raw = AsyncMock(  # type: ignore[method-assign]
         return_value=CommandResult(CMD_BOOTSTRAP, 1, b"")
@@ -159,7 +142,7 @@ async def test_connect_cleanup_error_does_not_mask_bootstrap_error() -> None:
 
 async def test_timeout_removes_exact_pending_future() -> None:
     transport = MT5WebSocketTransport("ws://offline.invalid", timeout=0.001)
-    transport.ws = _WebSocket()
+    transport.ws = FakeWebSocket(messages=[], block_when_empty=True)
     transport.is_ready = True
 
     with pytest.raises(MT5TimeoutError):
@@ -170,7 +153,7 @@ async def test_timeout_removes_exact_pending_future() -> None:
 
 async def test_caller_cancellation_removes_pending_future() -> None:
     transport = MT5WebSocketTransport("ws://offline.invalid")
-    ws = _WebSocket()
+    ws = FakeWebSocket(messages=[], block_when_empty=True)
     transport.ws = ws
     transport.is_ready = True
 
@@ -187,7 +170,7 @@ async def test_caller_cancellation_removes_pending_future() -> None:
 
 async def test_send_failure_removes_pending_future() -> None:
     transport = MT5WebSocketTransport("ws://offline.invalid")
-    ws = _WebSocket()
+    ws = FakeWebSocket(messages=[], block_when_empty=True)
     ws.send.side_effect = OSError("send failed")
     transport.ws = ws
     transport.is_ready = True
@@ -200,7 +183,7 @@ async def test_send_failure_removes_pending_future() -> None:
 
 async def test_normal_eof_fails_pending_and_notifies_disconnect_once() -> None:
     transport = MT5WebSocketTransport("ws://offline.invalid")
-    transport.ws = _EmptyWebSocket()
+    transport.ws = FakeWebSocket(messages=[])
     transport.is_ready = True
     notifications: list[bool] = []
     transport._on_disconnect = lambda: notifications.append(True)
@@ -218,7 +201,7 @@ async def test_normal_eof_fails_pending_and_notifies_disconnect_once() -> None:
 
 async def test_normal_eof_during_intentional_shutdown_does_not_notify() -> None:
     transport = MT5WebSocketTransport("ws://offline.invalid")
-    transport.ws = _EmptyWebSocket()
+    transport.ws = FakeWebSocket(messages=[])
     transport._shutdown_event.set()
     transport._on_disconnect = lambda: pytest.fail("intentional close must not reconnect")
 
@@ -390,7 +373,7 @@ async def test_connect_while_logged_in_does_not_replace_transport() -> None:
 
 async def test_command_build_failure_removes_pending_future() -> None:
     transport = MT5WebSocketTransport("ws://offline.invalid")
-    transport.ws = _WebSocket()
+    transport.ws = FakeWebSocket(messages=[], block_when_empty=True)
     transport.is_ready = True
 
     with (
@@ -404,7 +387,7 @@ async def test_command_build_failure_removes_pending_future() -> None:
 
 async def test_encryption_failure_removes_pending_future() -> None:
     transport = MT5WebSocketTransport("ws://offline.invalid")
-    transport.ws = _WebSocket()
+    transport.ws = FakeWebSocket(messages=[], block_when_empty=True)
     transport.is_ready = True
 
     with (
@@ -422,7 +405,7 @@ async def test_metrics_failure_after_send_removes_pending_future() -> None:
             raise RuntimeError("metrics failed")
 
     transport = MT5WebSocketTransport("ws://offline.invalid", metrics=FailingMetrics())
-    transport.ws = _WebSocket()
+    transport.ws = FakeWebSocket(messages=[], block_when_empty=True)
     transport.is_ready = True
 
     task = asyncio.create_task(transport.send_command(CMD_GET_ACCOUNT))
@@ -468,7 +451,7 @@ async def test_normal_eof_drives_client_auto_reconnect() -> None:
     client = MT5WebClient(auto_reconnect=True, max_reconnect_attempts=1, reconnect_delay=0)
     client._login_kwargs = {"login": 1, "password": "secret"}
     client.login = AsyncMock(return_value=("token", 1))  # type: ignore[method-assign]
-    client.transport.ws = _EmptyWebSocket()
+    client.transport.ws = FakeWebSocket(messages=[])
     client.transport.is_ready = True
     replacement = await _make_reconnect_transport()
 
@@ -485,7 +468,7 @@ async def test_normal_eof_drives_client_auto_reconnect() -> None:
 
 async def test_connect_defaults_server_build_when_prefix_decode_fails() -> None:
     transport = MT5WebSocketTransport("ws://offline.invalid")
-    ws = _WebSocket()
+    ws = FakeWebSocket(messages=[], block_when_empty=True)
     bootstrap = CommandResult(CMD_BOOTSTRAP, 0, b"\x00" * 66 + b"a" * 16)
     transport._send_raw = AsyncMock(return_value=bootstrap)  # type: ignore[method-assign]
 

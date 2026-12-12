@@ -4,12 +4,12 @@ connection pool, and dev-mode schema validation.
 
 from __future__ import annotations
 
-import asyncio
 import importlib
 import struct
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from conftest import FakeWebSocket
 
 from pymt5._order_manager import OrderManager, OrderState, PositionSummary, TrackedOrder
 from pymt5._pool import MT5ConnectionPool, PoolAccount
@@ -45,29 +45,6 @@ def _build_encrypted_response(cipher: AESCipher, command: int, code: int, body: 
     return pack_outer(encrypted)
 
 
-class _MockWS:
-    """Mock WebSocket that supports async iteration over messages."""
-
-    def __init__(self, messages: list | None = None):
-        self._messages = list(messages) if messages else []
-        self.close = AsyncMock()
-        self.send = AsyncMock()
-        self._index = 0
-
-    def __aiter__(self):
-        return self
-
-    async def __anext__(self):
-        if self._index >= len(self._messages):
-            # The bootstrap succeeded and this test models an open session;
-            # EOF is covered separately by the disconnect lifecycle tests.
-            await asyncio.Event().wait()
-            raise StopAsyncIteration
-        msg = self._messages[self._index]
-        self._index += 1
-        return msg
-
-
 # ============================================================================
 # Phase 19.1 — Protocol Version Tracking
 # ============================================================================
@@ -92,7 +69,7 @@ class TestServerBuildTransport:
         init_cipher = initial_cipher()
         response = _build_encrypted_response(init_cipher, CMD_BOOTSTRAP, code=0, body=bootstrap_body)
 
-        mock_ws = _MockWS(messages=[response])
+        mock_ws = FakeWebSocket(messages=[response], block_when_empty=True)
         t = MT5WebSocketTransport(uri="wss://example.com", timeout=5.0)
 
         with patch("pymt5.transport.websockets.connect", new_callable=AsyncMock, return_value=mock_ws):
@@ -107,7 +84,7 @@ class TestServerBuildTransport:
         init_cipher = initial_cipher()
         response = _build_encrypted_response(init_cipher, CMD_BOOTSTRAP, code=0, body=bootstrap_body)
 
-        mock_ws = _MockWS(messages=[response])
+        mock_ws = FakeWebSocket(messages=[response], block_when_empty=True)
         t = MT5WebSocketTransport(uri="wss://example.com", timeout=5.0)
 
         with patch("pymt5.transport.websockets.connect", new_callable=AsyncMock, return_value=mock_ws):
@@ -143,7 +120,7 @@ class TestServerBuildClient:
         init_cipher = initial_cipher()
         response = _build_encrypted_response(init_cipher, CMD_BOOTSTRAP, code=0, body=bootstrap_body)
 
-        mock_ws = _MockWS(messages=[response])
+        mock_ws = FakeWebSocket(messages=[response], block_when_empty=True)
         client = MT5WebClient(uri="wss://example.com", timeout=5.0)
 
         with patch("pymt5.transport.websockets.connect", new_callable=AsyncMock, return_value=mock_ws):
@@ -160,7 +137,7 @@ class TestServerBuildClient:
         init_cipher = initial_cipher()
         response = _build_encrypted_response(init_cipher, CMD_BOOTSTRAP, code=0, body=bootstrap_body)
 
-        mock_ws = _MockWS(messages=[response])
+        mock_ws = FakeWebSocket(messages=[response], block_when_empty=True)
         client = MT5WebClient(uri="wss://example.com", timeout=5.0)
 
         with patch("pymt5.transport.websockets.connect", new_callable=AsyncMock, return_value=mock_ws):

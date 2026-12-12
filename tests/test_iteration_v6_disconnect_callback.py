@@ -2,20 +2,11 @@
 
 from unittest.mock import AsyncMock, patch
 
+from conftest import FakeWebSocket
+
 from pymt5.client import MT5WebClient
 from pymt5.constants import CMD_LOGIN
 from pymt5.transport import CommandResult, MT5WebSocketTransport, TransportState
-
-
-class EmptyWebSocket:
-    def __init__(self):
-        self.close = AsyncMock()
-
-    def __aiter__(self):
-        return self
-
-    async def __anext__(self):
-        raise StopAsyncIteration
 
 
 def raise_from_callback(events):
@@ -28,7 +19,7 @@ async def test_eof_callback_error_is_reported_and_auto_reconnect_succeeds():
     client._login_kwargs = {"login": 123, "password": "test"}
     client._logged_in = True
     old_transport = client.transport
-    old_transport.ws = EmptyWebSocket()
+    old_transport.ws = FakeWebSocket(messages=[])
     old_transport.is_ready = True
     events = []
     client.on_disconnect(lambda: raise_from_callback(events))
@@ -69,7 +60,7 @@ async def test_eof_callback_error_does_not_enable_auto_reconnect():
     client._login_kwargs = {"login": 123, "password": "test"}
     client._logged_in = True
     transport = client.transport
-    transport.ws = EmptyWebSocket()
+    transport.ws = FakeWebSocket(messages=[])
     transport.is_ready = True
     events = []
     client.on_disconnect(lambda: raise_from_callback(events))

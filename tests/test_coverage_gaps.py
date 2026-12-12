@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from conftest import FakeWebSocket
 
 from pymt5.constants import (
     CMD_BOOTSTRAP,
@@ -173,6 +174,8 @@ class TestTransportMetricsCallbacks:
 
         import websockets.exceptions
 
+        # STOP-listed (plan 022): __aiter__ itself raises ConnectionClosedError;
+        # the shared FakeWebSocket shape cannot express this.
         class DisconnectedWebSocket:
             def __aiter__(self):
                 raise websockets.exceptions.ConnectionClosedError(None, None)
@@ -199,17 +202,16 @@ class TestTransportTimeoutCleanup:
         t = MT5WebSocketTransport(uri="wss://example.com", timeout=0.01)
         t._state = TransportState.READY
 
-        class ConsumingWebSocket:
-            def __init__(self) -> None:
-                self.send_count = 0
+        ws = FakeWebSocket(messages=[])
+        ws.send_count = 0
 
-            async def send(self, data: bytes) -> None:
-                self.send_count += 1
-                # Simulate a dispatcher consuming the queue without resolving
-                # this future; timeout cleanup must still remove the empty key.
-                t._pending[CMD_BOOTSTRAP].clear()
+        async def _send(_data: bytes) -> None:
+            ws.send_count += 1
+            # Simulate a dispatcher consuming the queue without resolving
+            # this future; timeout cleanup must still remove the empty key.
+            t._pending[CMD_BOOTSTRAP].clear()
 
-        ws = ConsumingWebSocket()
+        ws.send.side_effect = _send
         t.ws = ws
 
         with pytest.raises(MT5TimeoutError):

@@ -10,6 +10,7 @@ from collections import deque
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from conftest import FakeWebSocket
 
 from pymt5.constants import (
     CMD_BOOTSTRAP,
@@ -52,53 +53,6 @@ def _build_encrypted_response(cipher: AESCipher, command: int, code: int, body: 
     return pack_outer(encrypted)
 
 
-class _AsyncMessageIterator:
-    """Async iterator that yields messages for mock WebSocket."""
-
-    def __init__(self, messages):
-        self._messages = list(messages)
-        self._index = 0
-
-    def __aiter__(self):
-        return self
-
-    async def __anext__(self):
-        if self._index >= len(self._messages):
-            raise StopAsyncIteration
-        msg = self._messages[self._index]
-        self._index += 1
-        return msg
-
-
-class _MockWS:
-    """Mock WebSocket that supports async iteration over messages."""
-
-    def __init__(self, messages: list | None = None):
-        self._messages = list(messages) if messages else []
-        self.close = AsyncMock()
-        self.send = AsyncMock()
-
-    def __aiter__(self):
-        return _AsyncMessageIterator(self._messages)
-
-
-def _make_mock_ws(messages: list | None = None) -> _MockWS:
-    """Create a mock ClientConnection that supports async iteration."""
-    return _MockWS(messages)
-
-
-class _OpenMockWS(_MockWS):
-    """Keep a successful handshake socket open after its bootstrap frame."""
-
-    def __aiter__(self):
-        async def messages():
-            for message in self._messages:
-                yield message
-            await asyncio.Event().wait()
-
-        return messages()
-
-
 # ============================================================================
 # 1. connect()
 # ============================================================================
@@ -115,7 +69,7 @@ class TestConnect:
         init_cipher = initial_cipher()
         response_bytes = _build_encrypted_response(init_cipher, CMD_BOOTSTRAP, code=0, body=bootstrap_body)
 
-        mock_ws = _OpenMockWS(messages=[response_bytes])
+        mock_ws = FakeWebSocket(messages=[response_bytes], block_when_empty=True)
 
         with patch("pymt5.transport.websockets.connect", new_callable=AsyncMock, return_value=mock_ws):
             await t.connect()
@@ -135,7 +89,7 @@ class TestConnect:
         init_cipher = initial_cipher()
         response_bytes = _build_encrypted_response(init_cipher, CMD_BOOTSTRAP, code=1, body=bootstrap_body)
 
-        mock_ws = _OpenMockWS(messages=[response_bytes])
+        mock_ws = FakeWebSocket(messages=[response_bytes], block_when_empty=True)
 
         with (
             patch("pymt5.transport.websockets.connect", new_callable=AsyncMock, return_value=mock_ws),
@@ -151,7 +105,7 @@ class TestConnect:
         init_cipher = initial_cipher()
         response_bytes = _build_encrypted_response(init_cipher, CMD_BOOTSTRAP, code=0, body=short_body)
 
-        mock_ws = _OpenMockWS(messages=[response_bytes])
+        mock_ws = FakeWebSocket(messages=[response_bytes], block_when_empty=True)
 
         with (
             patch("pymt5.transport.websockets.connect", new_callable=AsyncMock, return_value=mock_ws),
@@ -167,7 +121,7 @@ class TestConnect:
         init_cipher = initial_cipher()
         response_bytes = _build_encrypted_response(init_cipher, CMD_BOOTSTRAP, code=0, body=bootstrap_body)
 
-        mock_ws = _OpenMockWS(messages=[response_bytes])
+        mock_ws = FakeWebSocket(messages=[response_bytes], block_when_empty=True)
 
         with patch("pymt5.transport.websockets.connect", new_callable=AsyncMock, return_value=mock_ws):
             await t.connect()
@@ -188,8 +142,8 @@ class TestConnect:
         init_cipher = initial_cipher()
         response_bytes = _build_encrypted_response(init_cipher, CMD_BOOTSTRAP, code=0, body=bootstrap_body)
 
-        mock_ws1 = _OpenMockWS(messages=[response_bytes])
-        mock_ws2 = _OpenMockWS(messages=[response_bytes])
+        mock_ws1 = FakeWebSocket(messages=[response_bytes], block_when_empty=True)
+        mock_ws2 = FakeWebSocket(messages=[response_bytes], block_when_empty=True)
 
         with patch("pymt5.transport.websockets.connect", new_callable=AsyncMock, return_value=mock_ws1):
             await t.connect()
@@ -212,7 +166,7 @@ class TestConnect:
         init_cipher = initial_cipher()
         response_bytes = _build_encrypted_response(init_cipher, CMD_BOOTSTRAP, code=0, body=bootstrap_body)
 
-        mock_ws = _OpenMockWS(messages=[response_bytes])
+        mock_ws = FakeWebSocket(messages=[response_bytes], block_when_empty=True)
 
         with patch("pymt5.transport.websockets.connect", new_callable=AsyncMock, return_value=mock_ws):
             await t.connect()
@@ -231,7 +185,7 @@ class TestConnect:
             code=0,
             body=_make_bootstrap_response_body(prefix=struct.pack("<H", 6380)),
         )
-        mock_ws1 = _OpenMockWS(messages=[bootstrap_6380])
+        mock_ws1 = FakeWebSocket(messages=[bootstrap_6380], block_when_empty=True)
 
         with patch("pymt5.transport.websockets.connect", new_callable=AsyncMock, return_value=mock_ws1):
             await t.connect()
@@ -248,7 +202,7 @@ class TestConnect:
             code=0,
             body=_make_bootstrap_response_body(prefix=struct.pack("<H", 6320)),
         )
-        mock_ws2 = _OpenMockWS(messages=[tick_frame, bootstrap_frame_6320])
+        mock_ws2 = FakeWebSocket(messages=[tick_frame, bootstrap_frame_6320], block_when_empty=True)
 
         with patch("pymt5.transport.websockets.connect", new_callable=AsyncMock, return_value=mock_ws2):
             await t.connect()
@@ -266,7 +220,7 @@ class TestConnect:
             code=0,
             body=_make_bootstrap_response_body(prefix=struct.pack("<H", 6380)),
         )
-        mock_ws1 = _OpenMockWS(messages=[bootstrap_6380])
+        mock_ws1 = FakeWebSocket(messages=[bootstrap_6380], block_when_empty=True)
 
         with patch("pymt5.transport.websockets.connect", new_callable=AsyncMock, return_value=mock_ws1):
             await t.connect()
@@ -283,7 +237,7 @@ class TestConnect:
             code=0,
             body=_make_bootstrap_response_body(prefix=struct.pack("<H", 6320)),
         )
-        mock_ws2 = _OpenMockWS(messages=[tick_frame, bootstrap_frame_6320])
+        mock_ws2 = FakeWebSocket(messages=[tick_frame, bootstrap_frame_6320], block_when_empty=True)
 
         with patch("pymt5.transport.websockets.connect", new_callable=AsyncMock, return_value=mock_ws2):
             await t.connect()
@@ -301,7 +255,7 @@ class TestConnect:
         init_cipher = initial_cipher()
         response_bytes = _build_encrypted_response(init_cipher, CMD_BOOTSTRAP, code=0, body=bootstrap_body)
 
-        mock_ws = _OpenMockWS(messages=[response_bytes])
+        mock_ws = FakeWebSocket(messages=[response_bytes], block_when_empty=True)
 
         with patch("pymt5.transport.websockets.connect", new_callable=AsyncMock, return_value=mock_ws):
             await t.connect()
@@ -322,14 +276,14 @@ class TestClose:
         """close() sets is_ready to False."""
         t = MT5WebSocketTransport(uri="wss://example.com")
         t.is_ready = True
-        t.ws = _make_mock_ws()
+        t.ws = FakeWebSocket(messages=[])
         await t.close()
         assert t.is_ready is False
 
     async def test_close_sets_ws_to_none(self):
         """close() sets ws to None after closing."""
         t = MT5WebSocketTransport(uri="wss://example.com")
-        mock_ws = _make_mock_ws()
+        mock_ws = FakeWebSocket(messages=[])
         t.ws = mock_ws
         await t.close()
         assert t.ws is None
@@ -338,7 +292,7 @@ class TestClose:
     async def test_close_cancels_recv_task(self):
         """close() cancels the _recv_task."""
         t = MT5WebSocketTransport(uri="wss://example.com")
-        t.ws = _make_mock_ws()
+        t.ws = FakeWebSocket(messages=[])
 
         # Create a long-running task to simulate _recv_loop
         async def long_running():
@@ -352,7 +306,7 @@ class TestClose:
     async def test_close_calls_fail_all(self):
         """close() calls _fail_all which fails pending futures."""
         t = MT5WebSocketTransport(uri="wss://example.com")
-        t.ws = _make_mock_ws()
+        t.ws = FakeWebSocket(messages=[])
 
         loop = asyncio.get_running_loop()
         future = loop.create_future()
@@ -376,7 +330,7 @@ class TestClose:
     async def test_close_recv_task_cancelled_error_suppressed(self):
         """close() suppresses CancelledError from recv_task."""
         t = MT5WebSocketTransport(uri="wss://example.com")
-        t.ws = _make_mock_ws()
+        t.ws = FakeWebSocket(messages=[])
 
         async def will_be_cancelled():
             try:
@@ -417,7 +371,7 @@ class TestSendCommand:
         """send_command() creates a future in _pending for the command."""
         t = MT5WebSocketTransport(uri="wss://example.com", timeout=2.0)
         t.is_ready = True
-        mock_ws = _make_mock_ws()
+        mock_ws = FakeWebSocket(messages=[])
         t.ws = mock_ws
 
         # We need to resolve the future from the dispatch side.
@@ -443,7 +397,7 @@ class TestSendCommand:
         """send_command() with invalid command raises ValueError."""
         t = MT5WebSocketTransport(uri="wss://example.com")
         t.is_ready = True
-        t.ws = _make_mock_ws()
+        t.ws = FakeWebSocket(messages=[])
         with pytest.raises(ValueError, match="unsupported command"):
             await t.send_command(99999)
 
@@ -451,7 +405,7 @@ class TestSendCommand:
         """send_command() sends payload bytes via WebSocket."""
         t = MT5WebSocketTransport(uri="wss://example.com", timeout=2.0)
         t.is_ready = True
-        mock_ws = _make_mock_ws()
+        mock_ws = FakeWebSocket(messages=[])
         t.ws = mock_ws
 
         async def resolve_quickly():
@@ -488,7 +442,7 @@ class TestSendRaw:
         """_send_raw() with check_ready=False does not check is_ready."""
         t = MT5WebSocketTransport(uri="wss://example.com", timeout=2.0)
         t.is_ready = False
-        mock_ws = _make_mock_ws()
+        mock_ws = FakeWebSocket(messages=[])
         t.ws = mock_ws
 
         async def resolve():
@@ -508,7 +462,7 @@ class TestSendRaw:
         """_send_raw() with check_ready=True raises when not ready."""
         t = MT5WebSocketTransport(uri="wss://example.com")
         t.is_ready = False
-        t.ws = _make_mock_ws()
+        t.ws = FakeWebSocket(messages=[])
         with pytest.raises(RuntimeError, match="transport not ready"):
             await t._send_raw(CMD_GET_ACCOUNT, b"", check_ready=True)
 
@@ -524,7 +478,7 @@ class TestSendRaw:
         """On timeout, _send_raw() removes or skips done futures from _pending."""
         t = MT5WebSocketTransport(uri="wss://example.com", timeout=0.1)
         t.is_ready = True
-        mock_ws = _make_mock_ws()
+        mock_ws = FakeWebSocket(messages=[])
         t.ws = mock_ws
 
         # Don't resolve the future -- let it timeout
@@ -541,7 +495,7 @@ class TestSendRaw:
         """Timeout cleanup handles case where future was already removed from queue."""
         t = MT5WebSocketTransport(uri="wss://example.com", timeout=0.1)
         t.is_ready = True
-        mock_ws = _make_mock_ws()
+        mock_ws = FakeWebSocket(messages=[])
         t.ws = mock_ws
 
         async def steal_future():
@@ -583,7 +537,7 @@ class TestRecvLoop:
         received = []
         t.on(CMD_TICK_PUSH, lambda r: received.append(r))
 
-        mock_ws = _make_mock_ws(messages=[response_bytes])
+        mock_ws = FakeWebSocket(messages=[response_bytes])
         t.ws = mock_ws
 
         # Run _recv_loop directly -- it will iterate once then stop (no more messages)
@@ -604,7 +558,7 @@ class TestRecvLoop:
 
         valid_response = _build_encrypted_response(cipher, CMD_TICK_PUSH, code=0, body=b"data")
 
-        mock_ws = _make_mock_ws(messages=["text message", valid_response])
+        mock_ws = FakeWebSocket(messages=["text message", valid_response])
         t.ws = mock_ws
 
         await t._recv_loop()
@@ -625,7 +579,7 @@ class TestRecvLoop:
         # Second message: valid
         valid_response = _build_encrypted_response(cipher, CMD_TICK_PUSH, code=0, body=b"good")
 
-        mock_ws = _make_mock_ws(messages=[garbage, valid_response])
+        mock_ws = FakeWebSocket(messages=[garbage, valid_response])
         t.ws = mock_ws
 
         await t._recv_loop()
@@ -648,7 +602,7 @@ class TestRecvLoop:
 
         valid_response = _build_encrypted_response(cipher, CMD_TICK_PUSH, code=0, body=b"ok")
 
-        mock_ws = _make_mock_ws(messages=[outer_bad, valid_response])
+        mock_ws = FakeWebSocket(messages=[outer_bad, valid_response])
         t.ws = mock_ws
 
         await t._recv_loop()
@@ -659,6 +613,7 @@ class TestRecvLoop:
         """CancelledError in _recv_loop is re-raised (not swallowed)."""
         t = MT5WebSocketTransport(uri="wss://example.com")
 
+        # STOP-listed (plan 022): each __anext__ raises a specific exception on first use; STOP-listed local (plan 022)
         class _CancellingIterator:
             def __aiter__(self):
                 return self
@@ -685,6 +640,7 @@ class TestRecvLoop:
         future = loop.create_future()
         t._pending[CMD_TICK_PUSH].append(future)
 
+        # STOP-listed (plan 022): each __anext__ raises a specific exception on first use; STOP-listed local (plan 022)
         class _ErrorIterator:
             def __aiter__(self):
                 return self
@@ -711,6 +667,7 @@ class TestRecvLoop:
         t.is_ready = True
         t._on_disconnect = None
 
+        # STOP-listed (plan 022): each __anext__ raises a specific exception on first use; STOP-listed local (plan 022)
         class _BrokenPipeIterator:
             def __aiter__(self):
                 return self
@@ -737,7 +694,7 @@ class TestRecvLoop:
 
         response_bytes = _build_encrypted_response(cipher, CMD_GET_ACCOUNT, code=0, body=b"account_data")
 
-        mock_ws = _make_mock_ws(messages=[response_bytes])
+        mock_ws = FakeWebSocket(messages=[response_bytes])
         t.ws = mock_ws
 
         await t._recv_loop()
@@ -759,7 +716,7 @@ class TestRecvLoop:
         response_bytes = _build_encrypted_response(cipher, CMD_TICK_PUSH, code=0, body=b"mv_data")
         mv_message = memoryview(response_bytes)
 
-        mock_ws = _make_mock_ws(messages=[mv_message])
+        mock_ws = FakeWebSocket(messages=[mv_message])
         t.ws = mock_ws
 
         await t._recv_loop()
@@ -920,7 +877,7 @@ class TestEdgeCases:
         """_lock serializes concurrent _send_raw calls."""
         t = MT5WebSocketTransport(uri="wss://example.com", timeout=2.0)
         t.is_ready = True
-        mock_ws = _make_mock_ws()
+        mock_ws = FakeWebSocket(messages=[])
         t.ws = mock_ws
 
         send_order = []
@@ -962,7 +919,7 @@ class TestEdgeCases:
         """After close(), send_command raises RuntimeError."""
         t = MT5WebSocketTransport(uri="wss://example.com")
         t.is_ready = True
-        t.ws = _make_mock_ws()
+        t.ws = FakeWebSocket(messages=[])
         await t.close()
 
         with pytest.raises(RuntimeError):
@@ -977,7 +934,7 @@ class TestEdgeCases:
         init_cipher = initial_cipher()
         response_bytes = _build_encrypted_response(init_cipher, CMD_BOOTSTRAP, code=0, body=bootstrap_body)
 
-        mock_ws = _OpenMockWS(messages=[response_bytes])
+        mock_ws = FakeWebSocket(messages=[response_bytes], block_when_empty=True)
 
         with patch("pymt5.transport.websockets.connect", new_callable=AsyncMock, return_value=mock_ws):
             await t.connect()

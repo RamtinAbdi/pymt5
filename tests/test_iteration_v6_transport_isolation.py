@@ -4,6 +4,7 @@ import asyncio
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from conftest import FakeWebSocket
 
 import pymt5.transport as transport_module
 from pymt5.client import MT5WebClient
@@ -535,25 +536,13 @@ async def test_close_and_reconnect_do_not_inherit_old_stuck_send_locks():
             await release.wait()
         raise RuntimeError("late old send failure")
 
-    class OpenSocket:
-        def __init__(self):
-            self.send = AsyncMock()
-            self.close = AsyncMock()
-
-        def __aiter__(self):
-            return self
-
-        async def __anext__(self):
-            await asyncio.Event().wait()
-            raise StopAsyncIteration
-
     old_socket.send.side_effect = old_send
     old_request = asyncio.create_task(transport.send_command(CMD_GET_ACCOUNT))
     await asyncio.wait_for(started.wait(), 1)
     new_request = None
     try:
         await transport.close()
-        replacement = OpenSocket()
+        replacement = FakeWebSocket(messages=[], block_when_empty=True)
         bootstrap = CommandResult(CMD_BOOTSTRAP, 0, b"\x00" * 66 + b"a" * 16)
         with (
             patch("pymt5.transport.websockets.connect", new=AsyncMock(return_value=replacement)),

@@ -1,5 +1,7 @@
+import asyncio
 import sys
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -84,3 +86,52 @@ def build_cmd17_6380_body() -> bytes:
     record1 = bytearray(274)
     struct.pack_into("<I", record1, 0, 99)
     return bytes(record0 + record1)
+
+
+class FakeWebSocket:
+    """Shared fake WebSocket (plan 022).
+
+    ``messages=None`` selects queue-backed mode exposing ``.messages``
+    (``asyncio.Queue``) and ``.reading`` (``asyncio.Event`` set when
+    ``__anext__`` starts waiting); ``None`` item -> EOF, ``Exception``
+    item -> raise.  A list ``messages`` yields items in order; when
+    exhausted it blocks forever with ``block_when_empty=True`` or raises
+    ``StopAsyncIteration`` immediately otherwise.
+    """
+
+    def __init__(self, messages=None, *, block_when_empty=False):
+        self._block_when_empty = block_when_empty
+        self.send = AsyncMock()
+        self.close = AsyncMock()
+        self._index = 0
+        if messages is None:
+            self.messages = asyncio.Queue()
+            self.reading = asyncio.Event()
+            self._messages = None
+        else:
+            self._messages = list(messages)
+
+    def __aiter__(self):
+        if self._messages is not None:
+            self._index = 0
+        return self
+
+    async def __anext__(self):
+        if self._messages is None:
+            self.reading.set()
+            item = await self.messages.get()
+            if item is None:
+                raise StopAsyncIteration
+            if isinstance(item, Exception):
+                raise item
+            return item
+        if self._index < len(self._messages):
+            item = self._messages[self._index]
+            self._index += 1
+            return item
+        if self._block_when_empty:
+            await asyncio.Event().wait()
+        raise StopAsyncIteration
+
+    async def recv(self):
+        return await self.__anext__()

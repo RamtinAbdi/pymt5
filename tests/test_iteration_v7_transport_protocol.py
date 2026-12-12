@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import websockets.exceptions
+from conftest import FakeWebSocket
 
 from pymt5._rate_limiter import TokenBucketRateLimiter
 from pymt5.constants import (
@@ -42,28 +43,6 @@ from pymt5.schemas import (
 from pymt5.transport import CommandResult, MT5WebSocketTransport, TransportState
 
 
-class _QueueWebSocket:
-    """Async iterable mock WebSocket fed via an asyncio.Queue."""
-
-    def __init__(self) -> None:
-        self.messages: asyncio.Queue[bytes | Exception | None] = asyncio.Queue()
-        self.reading = asyncio.Event()
-        self.send = AsyncMock()
-        self.close = AsyncMock()
-
-    def __aiter__(self):
-        return self
-
-    async def __anext__(self):
-        self.reading.set()
-        item = await self.messages.get()
-        if item is None:
-            raise StopAsyncIteration
-        if isinstance(item, Exception):
-            raise item
-        return item
-
-
 def _encrypted_frame(cipher, command: int, code: int = 0, body: bytes = b"", version: int = OUTER_PROTOCOL_VERSION):
     inner = b"\x00\x00" + struct.pack("<H", command) + bytes([code]) + body
     encrypted = cipher.encrypt(inner)
@@ -77,7 +56,7 @@ def _encrypted_frame(cipher, command: int, code: int = 0, body: bytes = b"", ver
 
 async def test_async_listener_can_send_command_without_deadlock() -> None:
     transport = MT5WebSocketTransport("ws://offline.invalid", timeout=1.0)
-    ws = _QueueWebSocket()
+    ws = FakeWebSocket()
     cipher = initial_cipher()
     transport.cipher = cipher
     transport.ws = ws
@@ -113,7 +92,7 @@ async def test_async_listener_can_send_command_without_deadlock() -> None:
 
 async def test_async_listeners_preserve_delivery_order_and_route_errors() -> None:
     transport = MT5WebSocketTransport("ws://offline.invalid", timeout=1.0)
-    ws = _QueueWebSocket()
+    ws = FakeWebSocket()
     transport.ws = ws
     transport.is_ready = True
 
@@ -172,7 +151,7 @@ async def test_async_listeners_preserve_delivery_order_and_route_errors() -> Non
 
 async def test_close_from_inside_active_listener_does_not_deadlock() -> None:
     transport = MT5WebSocketTransport("ws://offline.invalid", timeout=0.5)
-    ws = _QueueWebSocket()
+    ws = FakeWebSocket()
     transport.ws = ws
     transport.is_ready = True
     closed_inside = asyncio.Event()
@@ -191,7 +170,7 @@ async def test_close_from_inside_active_listener_does_not_deadlock() -> None:
 
 async def test_close_and_isolation_cancel_queued_async_listeners_without_warnings() -> None:
     transport = MT5WebSocketTransport("ws://offline.invalid", timeout=0.1)
-    ws = _QueueWebSocket()
+    ws = FakeWebSocket()
     transport.ws = ws
     transport.is_ready = True
     started = asyncio.Event()
@@ -221,7 +200,7 @@ async def test_close_and_isolation_cancel_queued_async_listeners_without_warning
 
 async def test_listener_stale_generation_closes_unawaited_coroutines() -> None:
     transport = MT5WebSocketTransport("ws://offline.invalid", timeout=0.5)
-    ws = _QueueWebSocket()
+    ws = FakeWebSocket()
     transport.ws = ws
     transport.is_ready = True
     generation = transport._generation
@@ -240,7 +219,7 @@ async def test_listener_stale_generation_closes_unawaited_coroutines() -> None:
 
 async def test_queued_listener_with_invalidated_generation_closes_awaitable() -> None:
     transport = MT5WebSocketTransport("ws://offline.invalid", timeout=0.5)
-    ws = _QueueWebSocket()
+    ws = FakeWebSocket()
     transport.ws = ws
     transport.is_ready = True
     generation = transport._generation
@@ -287,7 +266,7 @@ async def test_connect_detaches_stale_listener_task() -> None:
     await transport._dispatch(ResponseFrame(CMD_TICK_PUSH, 0, b"x"))
     await started.wait()
 
-    ws = _QueueWebSocket()
+    ws = FakeWebSocket()
     bootstrap = CommandResult(CMD_BOOTSTRAP, 0, b"\x00" * 66 + b"a" * 16)
     with (
         patch("pymt5.transport.websockets.connect", new=AsyncMock(return_value=ws)),
@@ -306,7 +285,7 @@ async def test_connect_detaches_stale_listener_task() -> None:
 @pytest.mark.parametrize("mode", ["sync", "async_direct", "async_subtask"])
 async def test_internal_listener_cancelled_error_does_not_kill_recv_loop(mode: str) -> None:
     transport = MT5WebSocketTransport("ws://offline.invalid", timeout=1.0)
-    ws = _QueueWebSocket()
+    ws = FakeWebSocket()
     cipher = initial_cipher()
     transport.cipher = cipher
     transport.ws = ws
@@ -474,7 +453,7 @@ async def test_unsolicited_push_commands_never_complete_pending_futures(push_cmd
 
 async def test_send_command_response_predicate_filters_mismatched_frames() -> None:
     transport = MT5WebSocketTransport("ws://offline.invalid", timeout=0.5)
-    ws = _QueueWebSocket()
+    ws = FakeWebSocket()
     transport.ws = ws
     transport.is_ready = True
 
@@ -502,7 +481,7 @@ async def test_send_command_predicate_exception_fails_future_safely() -> None:
     # Phase 1: transiently-raising read predicate drops the first frame and
     # keeps waiting; the second valid frame resolves the future.
     transport = MT5WebSocketTransport("ws://offline.invalid", timeout=0.5)
-    ws = _QueueWebSocket()
+    ws = FakeWebSocket()
     transport.ws = ws
     transport.is_ready = True
 
@@ -527,7 +506,7 @@ async def test_send_command_predicate_exception_fails_future_safely() -> None:
 
     # Phase 2: always-raising read predicate ends only via the timeout path.
     transport = MT5WebSocketTransport("ws://offline.invalid", timeout=0.5)
-    ws = _QueueWebSocket()
+    ws = FakeWebSocket()
     transport.ws = ws
     transport.is_ready = True
 
@@ -545,7 +524,7 @@ async def test_send_command_predicate_exception_fails_future_safely() -> None:
 
     # Phase 3: cmd=12 (literal) raising predicate propagates as before.
     transport = MT5WebSocketTransport("ws://offline.invalid", timeout=0.5)
-    ws = _QueueWebSocket()
+    ws = FakeWebSocket()
     transport.ws = ws
     transport.is_ready = True
 
@@ -560,7 +539,7 @@ async def test_send_command_predicate_exception_fails_future_safely() -> None:
 
 async def test_shared_command_cmd4_rejects_malformed_frames_and_accepts_valid() -> None:
     transport = MT5WebSocketTransport("ws://offline.invalid", timeout=0.5)
-    ws = _QueueWebSocket()
+    ws = FakeWebSocket()
     transport.ws = ws
     transport.is_ready = True
 
@@ -591,7 +570,7 @@ async def test_shared_command_cmd4_rejects_malformed_frames_and_accepts_valid() 
 
 async def test_shared_command_cmd17_rejects_unaligned_and_accepts_error_or_aligned() -> None:
     transport = MT5WebSocketTransport("ws://offline.invalid", timeout=0.5)
-    ws = _QueueWebSocket()
+    ws = FakeWebSocket()
     transport.ws = ws
     transport.is_ready = True
     transport._server_build = 6320
@@ -622,7 +601,7 @@ async def test_shared_command_cmd17_rejects_unaligned_and_accepts_error_or_align
 
 async def test_cmd17_predicate_6380_accepts_548_rejects_unaligned_and_6381_rejects_548() -> None:
     transport = MT5WebSocketTransport("ws://offline.invalid", timeout=0.5)
-    ws = _QueueWebSocket()
+    ws = FakeWebSocket()
     transport.ws = ws
     transport.is_ready = True
     transport._server_build = 6380
@@ -662,7 +641,7 @@ async def test_cmd17_predicate_6380_accepts_548_rejects_unaligned_and_6381_rejec
 @pytest.mark.parametrize("body_len", [66, 67, 81, 83, 97])
 async def test_bootstrap_invalid_key_lengths_raise_mt5_connection_error(body_len: int) -> None:
     transport = MT5WebSocketTransport("wss://broker.invalid/ws")
-    ws = _QueueWebSocket()
+    ws = FakeWebSocket()
     transport._send_raw = AsyncMock(return_value=CommandResult(CMD_BOOTSTRAP, 0, b"\x00" * body_len))  # type: ignore[method-assign]
 
     with (
@@ -699,7 +678,7 @@ async def test_all_transport_metrics_hooks_and_on_disconnect_are_isolated(caplog
 
     caplog.set_level("WARNING", logger="pymt5.transport")
     transport = MT5WebSocketTransport("ws://offline.invalid", timeout=1.0, metrics=BrokenMetrics())
-    ws = _QueueWebSocket()
+    ws = FakeWebSocket()
     cipher = initial_cipher()
     bootstrap_body = b"\x00" * 66 + b"k" * 16
     ws.messages.put_nowait(_encrypted_frame(initial_cipher(), CMD_BOOTSTRAP, code=0, body=bootstrap_body))
@@ -749,7 +728,7 @@ async def test_all_transport_metrics_hooks_and_on_disconnect_are_isolated(caplog
 
 async def test_send_raw_timeout_then_external_cancel_during_cleanup_propagates_cancelled() -> None:
     transport = MT5WebSocketTransport("ws://offline.invalid", timeout=0.02)
-    ws = _QueueWebSocket()
+    ws = FakeWebSocket()
     close_entered = asyncio.Event()
     release_close = asyncio.Event()
 
@@ -771,7 +750,7 @@ async def test_send_raw_timeout_then_external_cancel_during_cleanup_propagates_c
 
 async def test_send_raw_external_cancel_observed_even_if_cleanup_returns() -> None:
     transport = MT5WebSocketTransport("ws://offline.invalid", timeout=0.02)
-    ws = _QueueWebSocket()
+    ws = FakeWebSocket()
     transport.ws = ws
     transport.is_ready = True
 
@@ -789,7 +768,7 @@ async def test_send_raw_external_cancel_observed_even_if_cleanup_returns() -> No
 async def test_send_raw_internal_cleanup_cancel_without_task_cancel_logs_and_times_out(caplog) -> None:
     caplog.set_level("WARNING", logger="pymt5.transport")
     transport = MT5WebSocketTransport("ws://offline.invalid", timeout=0.02)
-    ws = _QueueWebSocket()
+    ws = FakeWebSocket()
     transport.ws = ws
     transport.is_ready = True
 
@@ -817,14 +796,14 @@ async def test_transport_wraps_websocket_exceptions_as_mt5_connection_error() ->
     assert exc_info.value.server_uri == "wss://broker.invalid/ws"
 
     transport_send = MT5WebSocketTransport("wss://broker.invalid/ws", timeout=1.0)
-    ws = _QueueWebSocket()
+    ws = FakeWebSocket()
     ws.send.side_effect = websockets.exceptions.ConnectionClosedError(None, None)
     transport_send.ws = ws
     transport_send.is_ready = True
     with pytest.raises(MT5ConnectionError, match="websocket send failed"):
         await transport_send.send_command(CMD_GET_ACCOUNT)
 
-    ws2 = _QueueWebSocket()
+    ws2 = FakeWebSocket()
     ws2.messages.put_nowait(websockets.exceptions.ConnectionClosedError(None, None))
     transport2 = MT5WebSocketTransport("wss://broker.invalid/ws")
     transport2.ws = ws2
@@ -935,7 +914,7 @@ async def test_recv_loop_rejects_unsupported_outer_version_and_continues(caplog)
     transport = MT5WebSocketTransport("ws://offline.invalid")
     cipher = initial_cipher()
     transport.cipher = cipher
-    ws = _QueueWebSocket()
+    ws = FakeWebSocket()
     transport.ws = ws
 
     received: list[CommandResult] = []
@@ -961,7 +940,7 @@ async def test_recv_loop_rejects_unsupported_outer_version_and_continues(caplog)
 async def test_close_and_isolation_preserve_external_cancel_during_listener_stop() -> None:
     # Cover close() external cancellation while stopping _listener_task (line 474)
     t1 = MT5WebSocketTransport("ws://offline.invalid", timeout=0.5)
-    ws1 = _QueueWebSocket()
+    ws1 = FakeWebSocket()
     t1.ws = ws1
     t1.is_ready = True
     started1 = asyncio.Event()
@@ -990,7 +969,7 @@ async def test_close_and_isolation_preserve_external_cancel_during_listener_stop
 
     # Cover _invalidate_uncertain_send() external cancellation while stopping _listener_task (line 760)
     t2 = MT5WebSocketTransport("ws://offline.invalid", timeout=0.5)
-    ws2 = _QueueWebSocket()
+    ws2 = FakeWebSocket()
     t2.ws = ws2
     t2.is_ready = True
     started2 = asyncio.Event()
@@ -1022,7 +1001,7 @@ async def test_recv_loop_stops_when_sync_listener_replaces_connection() -> None:
     transport = MT5WebSocketTransport("ws://offline.invalid")
     cipher = initial_cipher()
     transport.cipher = cipher
-    ws = _QueueWebSocket()
+    ws = FakeWebSocket()
     transport.ws = ws
     transport.is_ready = True
     seen: list[bytes] = []
@@ -1030,7 +1009,7 @@ async def test_recv_loop_stops_when_sync_listener_replaces_connection() -> None:
     def switch_generation(res: CommandResult) -> None:
         seen.append(res.body)
         transport._generation += 1
-        transport.ws = _QueueWebSocket()
+        transport.ws = FakeWebSocket()
 
     transport.on(CMD_TICK_PUSH, switch_generation)
     ws.messages.put_nowait(_encrypted_frame(cipher, CMD_TICK_PUSH, code=0, body=b"one"))
@@ -1080,7 +1059,7 @@ async def test_listener_queue_edge_cases_for_invalidation_and_external_cancel() 
 
     # 2. First async invalidates -> skips remaining; second queued frame skipped at _invoke_listener_step
     t2 = MT5WebSocketTransport("ws://offline.invalid")
-    ws2 = _QueueWebSocket()
+    ws2 = FakeWebSocket()
     t2.ws = ws2
     t2.is_ready = True
     gen2 = t2._generation
@@ -1103,7 +1082,7 @@ async def test_listener_queue_edge_cases_for_invalidation_and_external_cancel() 
 
     # 3. Remaining loop: sync invalidates (break line 1073) & second async invalidates (break line 1081)
     t3 = MT5WebSocketTransport("ws://offline.invalid")
-    ws3 = _QueueWebSocket()
+    ws3 = FakeWebSocket()
     t3.ws = ws3
     t3.is_ready = True
     gen3 = t3._generation
@@ -1127,7 +1106,7 @@ async def test_listener_queue_edge_cases_for_invalidation_and_external_cancel() 
     assert ran3 == ["a1", "s_inv"]
 
     t4 = MT5WebSocketTransport("ws://offline.invalid")
-    ws4 = _QueueWebSocket()
+    ws4 = FakeWebSocket()
     t4.ws = ws4
     t4.is_ready = True
     gen4 = t4._generation
@@ -1201,7 +1180,7 @@ async def test_connect_propagates_cancellation_during_listener_detach_stop() -> 
 
 async def test_urgent_lane_jumps_queued_normal_frames() -> None:
     transport = MT5WebSocketTransport("ws://offline.invalid", timeout=1.0)
-    transport.ws = _QueueWebSocket()
+    transport.ws = FakeWebSocket()
     transport.is_ready = True
     recorded: list[bytes] = []
     started = asyncio.Event()
@@ -1237,7 +1216,7 @@ async def test_urgent_lane_jumps_queued_normal_frames() -> None:
 
 async def test_listener_fifo_within_lane() -> None:
     transport = MT5WebSocketTransport("ws://offline.invalid", timeout=1.0)
-    transport.ws = _QueueWebSocket()
+    transport.ws = FakeWebSocket()
     transport.is_ready = True
     recorded: list[bytes] = []
     started = asyncio.Event()
@@ -1290,7 +1269,7 @@ async def test_listener_fifo_within_lane() -> None:
 
 async def test_urgent_stale_generation_dropped() -> None:
     transport = MT5WebSocketTransport("ws://offline.invalid", timeout=0.5)
-    ws = _QueueWebSocket()
+    ws = FakeWebSocket()
     transport.ws = ws
     transport.is_ready = True
     generation = transport._generation
@@ -1335,7 +1314,7 @@ async def test_urgent_stale_generation_dropped() -> None:
 
 async def test_normal_lane_cap_drops_oldest_tick_only() -> None:
     transport = MT5WebSocketTransport("ws://offline.invalid", timeout=1.0)
-    transport.ws = _QueueWebSocket()
+    transport.ws = FakeWebSocket()
     transport.is_ready = True
     recorded: list[bytes] = []
     started = asyncio.Event()
@@ -1390,7 +1369,7 @@ async def test_normal_lane_cap_drops_oldest_tick_only() -> None:
 async def test_cancel_and_close_drain_both_listener_lanes() -> None:
     # Phase 1: direct cancellation of the listener task drains both lanes.
     transport = MT5WebSocketTransport("ws://offline.invalid", timeout=1.0)
-    transport.ws = _QueueWebSocket()
+    transport.ws = FakeWebSocket()
     transport.is_ready = True
     started = asyncio.Event()
     release = asyncio.Event()
@@ -1424,7 +1403,7 @@ async def test_cancel_and_close_drain_both_listener_lanes() -> None:
 
     # Phase 2: close() (via _detach_listeners) drains both lanes.
     transport2 = MT5WebSocketTransport("ws://offline.invalid", timeout=0.5)
-    transport2.ws = _QueueWebSocket()
+    transport2.ws = FakeWebSocket()
     transport2.is_ready = True
     started2 = asyncio.Event()
     release2 = asyncio.Event()
@@ -1458,7 +1437,7 @@ async def test_cancel_and_close_drain_both_listener_lanes() -> None:
 
 async def test_listener_exception_isolation_across_lanes() -> None:
     transport = MT5WebSocketTransport("ws://offline.invalid", timeout=1.0)
-    transport.ws = _QueueWebSocket()
+    transport.ws = FakeWebSocket()
     transport.is_ready = True
     recorded: list[bytes] = []
     errors: list[tuple[Exception, object]] = []

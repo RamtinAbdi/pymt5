@@ -5,6 +5,7 @@ import struct
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
+from conftest import FakeWebSocket
 
 from pymt5.constants import CMD_BOOTSTRAP, CMD_GET_ACCOUNT, CMD_TICK_PUSH
 from pymt5.exceptions import MT5ConnectionError, SessionError
@@ -12,29 +13,9 @@ from pymt5.protocol import ResponseFrame, pack_outer
 from pymt5.transport import CommandResult, MT5WebSocketTransport, TransportState
 
 
-class _Socket:
-    def __init__(self):
-        self.messages = asyncio.Queue()
-        self.reading = asyncio.Event()
-        self.send = AsyncMock()
-        self.close = AsyncMock()
-
-    def __aiter__(self):
-        return self
-
-    async def __anext__(self):
-        self.reading.set()
-        item = await self.messages.get()
-        if item is None:
-            raise StopAsyncIteration
-        if isinstance(item, Exception):
-            raise item
-        return item
-
-
 def _ready_transport():
     transport = MT5WebSocketTransport("ws://offline.invalid", timeout=1)
-    socket = _Socket()
+    socket = FakeWebSocket()
     transport.ws = socket
     transport.is_ready = True
     return transport, socket
@@ -118,7 +99,7 @@ async def test_old_generation_cannot_consume_or_fail_new_pending(late):
     transport, old_socket = _ready_transport()
     receive = asyncio.create_task(transport._recv_loop(old_socket, transport._generation))
     await old_socket.reading.wait()
-    new_socket = _Socket()
+    new_socket = FakeWebSocket()
     transport._generation += 1
     transport._generation_invalidated = asyncio.Event()
     transport.ws = new_socket
@@ -151,7 +132,7 @@ async def test_delayed_old_close_cannot_clear_new_connection_or_pending():
     old_socket.close.side_effect = close_old
     old_close = asyncio.create_task(transport.close())
     await close_started.wait()
-    new_socket = _Socket()
+    new_socket = FakeWebSocket()
     bootstrap = CommandResult(CMD_BOOTSTRAP, 0, b"\x00" * 66 + b"a" * 16)
     with (
         patch("pymt5.transport.websockets.connect", new=AsyncMock(return_value=new_socket)),
@@ -172,7 +153,7 @@ async def test_delayed_old_close_cannot_clear_new_connection_or_pending():
 
 async def test_superseded_connection_open_cannot_replace_or_close_new_socket():
     transport = MT5WebSocketTransport("ws://offline.invalid", timeout=1)
-    old_socket = _Socket()
+    old_socket = FakeWebSocket()
     started = asyncio.Event()
     release = asyncio.Event()
 
@@ -185,7 +166,7 @@ async def test_superseded_connection_open_cannot_replace_or_close_new_socket():
         old_connect = asyncio.create_task(transport.connect())
         await started.wait()
         await transport.close()
-        new_socket = _Socket()
+        new_socket = FakeWebSocket()
         transport._generation += 1
         transport._generation_invalidated = asyncio.Event()
         transport._shutdown_event.clear()
@@ -203,7 +184,7 @@ async def test_superseded_connection_open_cannot_replace_or_close_new_socket():
 
 async def test_bootstrap_response_followed_immediately_by_eof_is_not_ready():
     transport = MT5WebSocketTransport("ws://offline.invalid", timeout=1)
-    socket = _Socket()
+    socket = FakeWebSocket()
     bootstrap = CommandResult(CMD_BOOTSTRAP, 0, b"\x00" * 66 + b"a" * 16)
 
     async def bootstrap_then_eof(*args, **kwargs):
@@ -251,7 +232,7 @@ async def test_old_frame_stops_dispatch_after_noncooperative_listener_and_reconn
         transport._generation_invalidated.set()
         transport._generation += 1
         transport._generation_invalidated = asyncio.Event()
-        transport.ws = _Socket()
+        transport.ws = FakeWebSocket()
         transport.is_ready = True
         receive.cancel()
         await asyncio.wait_for(cancelled.wait(), 1)
