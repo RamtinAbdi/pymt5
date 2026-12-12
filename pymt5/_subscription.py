@@ -22,7 +22,8 @@ class SubscriptionHandle:
 
     Usage::
 
-        async with client.subscribe_ticks_managed([symbol_id]) as handle:
+        handle = await client.subscribe_ticks_managed([symbol_id])
+        async with handle:
             # subscribed here
             ...
         # automatically unsubscribed here

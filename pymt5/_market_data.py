@@ -603,7 +603,8 @@ class _MarketDataMixin(_CurrencyMixin):
         The returned :class:`SubscriptionHandle` can be used as an async
         context manager to automatically unsubscribe on exit::
 
-            async with client.subscribe_ticks_managed([123]) as sub:
+            sub = await client.subscribe_ticks_managed([123])
+            async with sub:
                 ...  # subscribed
             # automatically unsubscribed
         """
