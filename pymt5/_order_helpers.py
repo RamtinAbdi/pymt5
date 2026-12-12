@@ -107,7 +107,7 @@ class _OrderHelpersMixin:
         return info.digits if info else 5
 
     def _resolve_filling(self, symbol: str, filling: int | None) -> int:
-        """Resolve filling: explicit > decoded _full_symbols set > RETURN fallback."""
+        """Resolve filling: explicit override wins; pending orders resolve to RETURN."""
         if filling is not None:
             return filling
         full_symbols = getattr(self, "_full_symbols", {}) or {}
@@ -115,9 +115,13 @@ class _OrderHelpersMixin:
         flags = record.get("filling_mode") if record is not None else None
         decoded = _decode_filling_flags(flags)
         if decoded is not None:
-            if ORDER_FILLING_RETURN in decoded:
-                return ORDER_FILLING_RETURN
-            return min(decoded)
+            if ORDER_FILLING_RETURN not in decoded:
+                logger.debug(
+                    "pending order on %s using ORDER_FILLING_RETURN(2) despite filling_mode=%r",
+                    symbol,
+                    flags,
+                )
+            return ORDER_FILLING_RETURN
         logger.warning(
             "filling_mode unavailable for %s (flags=%r); falling back to ORDER_FILLING_RETURN(2)",
             symbol,

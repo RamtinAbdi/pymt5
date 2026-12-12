@@ -31,6 +31,7 @@ from pymt5.constants import (
     CMD_TRADE_REQUEST,
     CMD_TRADE_RESULT_PUSH,
     ORDER_FILLING_FOK,
+    ORDER_FILLING_RETURN,
     ORDER_TIME_GTC,
     ORDER_TIME_SPECIFIED,
     ORDER_TIME_SPECIFIED_DAY,
@@ -931,9 +932,14 @@ class _TradingMixin:
         fill_flags = int(symbol_info.get("filling_mode", 0) or 0)
         type_filling = int(request.get("type_filling", ORDER_FILLING_FOK) or 0)
         supported_fillings = _decode_filling_flags(fill_flags)
+        effective_fillings = (
+            supported_fillings | {ORDER_FILLING_RETURN}
+            if supported_fillings is not None and action == TRADE_ACTION_PENDING
+            else supported_fillings
+        )
         # Unknown flags (decode None, incl. flags=0/missing) are permissive:
         # skip only the filling rejection; other validations still run.
-        if supported_fillings is not None and type_filling not in supported_fillings:
+        if effective_fillings is not None and type_filling not in effective_fillings:
             return TRADE_RETCODE_INVALID_FILL, TRADE_RETCODE_DESCRIPTIONS[TRADE_RETCODE_INVALID_FILL]
         price_check = await self._resolve_order_check_price(request, symbol_info)
         if not math.isfinite(price_check) or price_check <= 0.0:

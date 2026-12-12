@@ -506,6 +506,17 @@ async def test_buy_limit_explicit_fok_payload_at_96() -> None:
     assert struct.unpack_from("<I", payload, 96)[0] == ORDER_FILLING_FOK
 
 
+async def test_pending_payload_fok_only_symbol_sends_return_at_96() -> None:
+    # Plan 024: FOK-only filling_mode=1 (e.g. BTCUSD) still sends RETURN(2) at offset 96.
+    client = make_client()
+    client._full_symbols["BTCUSD"] = {"filling_mode": 1}
+    await client.buy_limit("BTCUSD", 0.01, 45000.0)
+    payload = payload_for(client)
+    assert struct.unpack_from("<I", payload, 4)[0] == TRADE_ACTION_PENDING
+    assert struct.unpack_from("<I", payload, 92)[0] == ORDER_TYPE_BUY_LIMIT
+    assert struct.unpack_from("<I", payload, 96)[0] == ORDER_FILLING_RETURN
+
+
 async def test_cancel_pending_order_payload_complete_offsets() -> None:
     # Step 4: REMOVE carries symbol/digits/trade_type/filling/volume resolved
     # from the live get_orders() record (volume_current unrescaled).

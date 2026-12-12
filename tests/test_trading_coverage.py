@@ -2885,12 +2885,20 @@ async def test_pending_default_filling_resolves_return_when_supported(make_build
     assert mock.call_args.kwargs["type_filling"] == ORDER_FILLING_RETURN
 
 
-async def test_pending_default_filling_resolves_lowest_when_return_absent(make_build_client):
+async def test_pending_default_filling_resolves_return_when_flags_lack_return(make_build_client):
     client = _make_client(make_build_client)
     client._full_symbols = {"EURUSD": {"filling_mode": 4}}
     mock = _capture_trade_request(client)
     await client.buy_limit("EURUSD", 0.01, 1.1)
-    assert mock.call_args.kwargs["type_filling"] == ORDER_FILLING_IOC
+    assert mock.call_args.kwargs["type_filling"] == ORDER_FILLING_RETURN
+
+
+async def test_pending_default_filling_resolves_return_for_fok_only_symbol(make_build_client):
+    client = _make_client(make_build_client)
+    client._full_symbols = {"BTCUSD": {"filling_mode": 1}}
+    mock = _capture_trade_request(client)
+    await client.buy_limit("BTCUSD", 0.01, 45000.0)
+    assert mock.call_args.kwargs["type_filling"] == ORDER_FILLING_RETURN
 
 
 async def test_pending_explicit_filling_zero_wins_over_supported_return(make_build_client):
@@ -3057,6 +3065,40 @@ async def test_order_check_permissive_when_flags_unknown(make_build_client):
     }
     retcode, _ = await client._validate_order_check_request(request)
     assert retcode == 0
+
+
+async def test_order_check_accepts_return_for_pending_on_fok_only_symbol(make_build_client):
+    client = _make_client(make_build_client)
+    info = _mock_symbol_info_record(trade_symbol="BTCUSD", digits=0, filling_mode=1)
+    client.symbol_info = AsyncMock(return_value=info)
+    client.symbol_info_tick = MagicMock(return_value={"ask": 50000.0, "bid": 49990.0})
+    request = {
+        "action": TRADE_ACTION_PENDING,
+        "symbol": "BTCUSD",
+        "type": ORDER_TYPE_BUY_LIMIT,
+        "volume": 0.01,
+        "type_filling": ORDER_FILLING_RETURN,
+        "price_order": 45000.0,
+    }
+    retcode, _ = await client._validate_order_check_request(request)
+    assert retcode == 0
+
+
+async def test_order_check_rejects_unknown_filling_for_pending_on_fok_only_symbol(make_build_client):
+    client = _make_client(make_build_client)
+    info = _mock_symbol_info_record(trade_symbol="BTCUSD", digits=0, filling_mode=1)
+    client.symbol_info = AsyncMock(return_value=info)
+    client.symbol_info_tick = MagicMock(return_value={"ask": 50000.0, "bid": 49990.0})
+    request = {
+        "action": TRADE_ACTION_PENDING,
+        "symbol": "BTCUSD",
+        "type": ORDER_TYPE_BUY_LIMIT,
+        "volume": 0.01,
+        "type_filling": 99,
+        "price_order": 45000.0,
+    }
+    retcode, _ = await client._validate_order_check_request(request)
+    assert retcode == TRADE_RETCODE_INVALID_FILL
 
 
 def test_resolve_filling_bare_trading_mixin_without_full_symbols():
