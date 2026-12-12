@@ -15,6 +15,7 @@ from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from conftest import build_account_body, mock_send
 
 from pymt5._account import _AccountMixin
 from pymt5._parsers import (
@@ -72,7 +73,6 @@ from pymt5.constants import (
 from pymt5.exceptions import ProtocolError
 from pymt5.protocol import SeriesCodec, get_series_size
 from pymt5.schemas import (
-    ACCOUNT_WEB_MAIN_SCHEMA,
     RATE_BAR_SCHEMA,
     RATE_BAR_SCHEMA_EXT,
     SYMBOL_DETAILS_SCHEMA,
@@ -134,27 +134,14 @@ class MockAccountClient(_MockAccountClient, _AccountMixin):
     pass
 
 
-def _build_minimal_account_body():
-    """Build a minimal valid account response body matching ACCOUNT_WEB_MAIN_SCHEMA."""
-    schema_with_values = []
-    for field in ACCOUNT_WEB_MAIN_SCHEMA:
-        prop_type = field["propType"]
-        entry = dict(field)
-        entry["propValue"] = 0
-        if prop_type == PROP_F64:
-            entry["propValue"] = 0.0
-        schema_with_values.append(entry)
-    return SeriesCodec.serialize(schema_with_values)
-
-
 # --- get_account (lines 102-103) ---
 
 
 async def test_get_account_sends_cmd_and_parses():
     """Cover lines 102-103: send CMD_GET_ACCOUNT and parse response."""
     client = MockAccountClient()
-    body = _build_minimal_account_body()
-    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_GET_ACCOUNT, code=0, body=body))
+    body = build_account_body()
+    client.transport.send_command = mock_send(return_value=CommandResult(command=CMD_GET_ACCOUNT, code=0, body=body))
     result = await client.get_account()
     client.transport.send_command.assert_awaited_once_with(CMD_GET_ACCOUNT)
     assert isinstance(result, dict)
@@ -166,8 +153,8 @@ async def test_get_account_sends_cmd_and_parses():
 async def test_account_info_is_alias():
     """Cover line 107: account_info delegates to get_account."""
     client = MockAccountClient()
-    body = _build_minimal_account_body()
-    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_GET_ACCOUNT, code=0, body=body))
+    body = build_account_body()
+    client.transport.send_command = mock_send(return_value=CommandResult(command=CMD_GET_ACCOUNT, code=0, body=body))
     result = await client.account_info()
     assert isinstance(result, dict)
     client.transport.send_command.assert_awaited_with(CMD_GET_ACCOUNT)
@@ -180,7 +167,7 @@ async def test_version_exception_path():
     """Cover lines 148-149: version catches parse errors."""
     client = MockAccountClient()
     # Return a body that will cause a ValueError when parsing
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_ACCOUNT, code=0, body=b"\x00" * 10)
     )
 
@@ -261,7 +248,7 @@ async def test_get_account_summary_fallback():
 async def test_change_password():
     """Cover lines 191-197: serialize fields and send."""
     client = MockAccountClient()
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_CHANGE_PASSWORD, code=0, body=struct.pack("<i", 0))
     )
     result = await client.change_password("new_pass", "old_pass", is_investor=False)
@@ -284,7 +271,7 @@ async def test_trader_params():
             (PROP_FIXED_STRING, "param2", 32),
         ]
     )
-    client.transport.send_command = AsyncMock(return_value=CommandResult(command=41, code=0, body=body))
+    client.transport.send_command = mock_send(return_value=CommandResult(command=41, code=0, body=body))
     first, second = await client.trader_params()
     assert first == "param1"
     assert second == "param2"
@@ -296,7 +283,7 @@ async def test_trader_params():
 async def test_open_demo():
     """Cover lines 219-225: build init payload + send CMD_OPEN_DEMO."""
     client = MockAccountClient()
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_OPEN_DEMO, code=0, body=b"\x00" * 100)
     )
     result = await client.open_demo(password="test", otp="123456")
@@ -320,7 +307,7 @@ async def test_open_demo_account():
             (PROP_FIXED_STRING, "investor123", 32),  # investor_password
         ]
     )
-    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_OPEN_DEMO, code=0, body=body))
+    client.transport.send_command = mock_send(return_value=CommandResult(command=CMD_OPEN_DEMO, code=0, body=body))
     request = DemoAccountRequest(first_name="John", second_name="Doe")
     result = await client.open_demo_account(request, initialize=False)
     assert isinstance(result, OpenAccountResult)
@@ -342,7 +329,7 @@ async def test_open_real_account():
             (PROP_FIXED_STRING, "invpass", 32),
         ]
     )
-    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_OPEN_REAL, code=0, body=body))
+    client.transport.send_command = mock_send(return_value=CommandResult(command=CMD_OPEN_REAL, code=0, body=body))
     request = RealAccountRequest(first_name="Jane", second_name="Doe")
     result = await client.open_real_account(request, initialize=False)
     assert isinstance(result, OpenAccountResult)
@@ -355,7 +342,7 @@ async def test_open_real_account():
 async def test_verify_code():
     """Cover lines 266-269: serialize code + send CMD_VERIFY_CODE."""
     client = MockAccountClient()
-    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_VERIFY_CODE, code=0, body=b""))
+    client.transport.send_command = mock_send(return_value=CommandResult(command=CMD_VERIFY_CODE, code=0, body=b""))
     result = await client.verify_code("123456")
     assert isinstance(result, CommandResult)
     client.transport.send_command.assert_awaited_once()
@@ -374,7 +361,7 @@ async def test_submit_opening_verification():
             (4, 0),  # phone status
         ]
     )
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_SEND_VERIFY_CODES, code=0, body=body)
     )
     request = AccountOpeningRequest(first_name="Test", second_name="User")
@@ -388,7 +375,7 @@ async def test_submit_opening_verification():
 async def test_send_notification():
     """Cover lines 359-362: serialize message + send CMD_NOTIFY."""
     client = MockAccountClient()
-    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_NOTIFY, code=0, body=b""))
+    client.transport.send_command = mock_send(return_value=CommandResult(command=CMD_NOTIFY, code=0, body=b""))
     result = await client.send_notification("Hello, server!")
     assert isinstance(result, CommandResult)
     client.transport.send_command.assert_awaited_once()
@@ -403,7 +390,7 @@ async def test_get_corporate_links():
     client = MockAccountClient()
     # Build body with count=0
     body = struct.pack("<I", 0)
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_CORPORATE_LINKS, code=0, body=body)
     )
     result = await client.get_corporate_links()

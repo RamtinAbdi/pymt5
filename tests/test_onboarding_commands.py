@@ -1,4 +1,4 @@
-from unittest.mock import AsyncMock
+from conftest import mock_send
 
 from pymt5.client import (
     AccountDocument,
@@ -72,10 +72,9 @@ def test_parse_open_account_result_helper():
     assert parsed.success is True
 
 
-async def test_request_opening_verification_initializes_and_parses_status():
-    client = MT5WebClient()
-    client.transport.is_ready = True
-    client.transport.send_command = AsyncMock(
+async def test_request_opening_verification_initializes_and_parses_status(make_build_client):
+    client = make_build_client(ready=True)
+    client.transport.send_command = mock_send(
         side_effect=[
             CommandResult(command=CMD_INIT, code=0, body=b""),
             CommandResult(command=CMD_VERIFY_CODE, code=0, body=_verification_body(True, False)),
@@ -117,7 +116,7 @@ async def test_request_opening_verification_initializes_and_parses_status():
 
 async def test_submit_opening_verification_uses_base_payload():
     client = MT5WebClient()
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(
             command=CMD_SEND_VERIFY_CODES,
             code=0,
@@ -139,10 +138,9 @@ async def test_submit_opening_verification_uses_base_payload():
     assert payload == client._build_opening_base_payload(request)
 
 
-async def test_open_demo_account_uses_frontend_payload_and_parses_response():
-    client = MT5WebClient()
-    client.transport.is_ready = True
-    client.transport.send_command = AsyncMock(
+async def test_open_demo_account_uses_frontend_payload_and_parses_response(make_build_client):
+    client = make_build_client(ready=True)
+    client.transport.send_command = mock_send(
         side_effect=[
             CommandResult(command=CMD_INIT, code=0, body=b""),
             CommandResult(command=CMD_OPEN_DEMO, code=0, body=_open_account_body(login=777)),
@@ -170,10 +168,9 @@ async def test_open_demo_account_uses_frontend_payload_and_parses_response():
     assert len(payload) == 1664
 
 
-async def test_open_real_account_serializes_birth_date_and_documents():
-    client = MT5WebClient()
-    client.transport.is_ready = True
-    client.transport.send_command = AsyncMock(
+async def test_open_real_account_serializes_birth_date_and_documents(make_build_client):
+    client = make_build_client(ready=True)
+    client.transport.send_command = mock_send(
         side_effect=[
             CommandResult(command=CMD_INIT, code=0, body=b""),
             CommandResult(command=CMD_OPEN_REAL, code=0, body=_open_account_body(login=999)),
@@ -268,7 +265,7 @@ async def test_open_real_account_serializes_birth_date_and_documents():
 
 async def test_enable_otp_builds_expected_payload():
     client = MT5WebClient()
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(
             command=CMD_OTP_SETUP,
             code=0,
@@ -309,7 +306,7 @@ async def test_enable_otp_builds_expected_payload():
 
 async def test_disable_otp_returns_true_and_sends_otp_code():
     client = MT5WebClient()
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(
             command=CMD_OTP_SETUP,
             code=0,

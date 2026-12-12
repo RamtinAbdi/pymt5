@@ -5,6 +5,7 @@ import struct
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from conftest import mock_send
 
 from pymt5._subscription import SubscriptionHandle
 from pymt5.client import MT5WebClient
@@ -19,7 +20,7 @@ def response(code: int) -> CommandResult:
 
 async def test_first_subscription_rejection_preserves_empty_set():
     client = MT5WebClient()
-    client.transport.send_command = AsyncMock(return_value=response(1))
+    client.transport.send_command = mock_send(return_value=response(1))
 
     with pytest.raises(ProtocolError, match=r"command 7 failed: code=1"):
         await client.subscribe_ticks([42])
@@ -31,7 +32,7 @@ async def test_first_subscription_rejection_preserves_empty_set():
 async def test_addition_rejection_preserves_previous_confirmed_set():
     client = MT5WebClient()
     client._subscribed_ids = [1]
-    client.transport.send_command = AsyncMock(return_value=response(1))
+    client.transport.send_command = mock_send(return_value=response(1))
 
     with pytest.raises(ProtocolError):
         await client.subscribe_ticks([2])
@@ -43,7 +44,7 @@ async def test_addition_rejection_preserves_previous_confirmed_set():
 async def test_unsubscribe_rejection_preserves_last_confirmed_set(removed):
     client = MT5WebClient()
     client._subscribed_ids = [1, 2]
-    client.transport.send_command = AsyncMock(return_value=response(1))
+    client.transport.send_command = mock_send(return_value=response(1))
 
     with pytest.raises(ProtocolError, match=r"command 7 failed: code=1"):
         await client.unsubscribe_ticks(removed)
@@ -55,7 +56,7 @@ async def test_unsubscribe_rejection_preserves_last_confirmed_set(removed):
 
 async def test_successes_commit_full_set_including_empty():
     client = MT5WebClient()
-    client.transport.send_command = AsyncMock(return_value=response(0))
+    client.transport.send_command = mock_send(return_value=response(0))
 
     await client.subscribe_ticks([2, 1])
     assert client._subscribed_ids == [1, 2]
@@ -79,7 +80,7 @@ async def test_concurrent_additions_serialize_read_send_commit():
             await release.wait()
         return response(0)
 
-    client.transport.send_command = AsyncMock(side_effect=send)
+    client.transport.send_command = mock_send(side_effect=send)
     first = asyncio.create_task(client.subscribe_ticks([1]))
     await entered.wait()
     second = asyncio.create_task(client.subscribe_ticks([2]))
@@ -104,7 +105,7 @@ async def test_cancelled_subscription_keeps_confirmed_set_and_releases_lock():
         entered.set()
         await asyncio.Event().wait()
 
-    client.transport.send_command = AsyncMock(side_effect=blocked_send)
+    client.transport.send_command = mock_send(side_effect=blocked_send)
     task = asyncio.create_task(client.subscribe_ticks([2]))
     await entered.wait()
     task.cancel()
@@ -113,7 +114,7 @@ async def test_cancelled_subscription_keeps_confirmed_set_and_releases_lock():
     assert client._subscribed_ids == [1]
 
     # A fresh, usable transport is represented by a successful send mock.
-    client.transport.send_command = AsyncMock(return_value=response(0))
+    client.transport.send_command = mock_send(return_value=response(0))
     await asyncio.wait_for(client.subscribe_ticks([3]), timeout=1)
     assert client._subscribed_ids == [1, 3]
 
@@ -122,7 +123,7 @@ async def test_failed_unsubscribe_retains_intent_for_reconnect_retry():
     client = MT5WebClient(auto_reconnect=True, max_reconnect_attempts=2, reconnect_delay=0)
     client._login_kwargs = {"login": 123, "password": "test"}
     client._subscribed_ids = [1, 2]
-    client.transport.send_command = AsyncMock(return_value=response(1))
+    client.transport.send_command = mock_send(return_value=response(1))
     with pytest.raises(ProtocolError):
         await client.unsubscribe_ticks([2])
     client.transport.close = AsyncMock()
@@ -346,7 +347,7 @@ async def test_handle_matching_or_absent_session_token_calls_fn(token_case):
 async def test_unsubscribe_ticks_rejection_exception_carries_code_and_command():
     client = MT5WebClient()
     client._subscribed_ids = [1, 2]
-    client.transport.send_command = AsyncMock(return_value=response(1))
+    client.transport.send_command = mock_send(return_value=response(1))
 
     with pytest.raises(ProtocolError) as excinfo:
         await client.unsubscribe_ticks([1, 2])
@@ -360,7 +361,7 @@ async def test_unsubscribe_ticks_rejection_exception_carries_code_and_command():
 async def test_unsubscribe_book_rejection_exception_carries_code_and_command():
     client = MT5WebClient()
     client._subscribed_book_ids = [1, 2]
-    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_SUBSCRIBE_BOOK, code=1, body=b""))
+    client.transport.send_command = mock_send(return_value=CommandResult(command=CMD_SUBSCRIBE_BOOK, code=1, body=b""))
 
     with pytest.raises(ProtocolError) as excinfo:
         await client.unsubscribe_book([1, 2])

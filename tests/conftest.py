@@ -12,7 +12,19 @@ import struct  # noqa: E402
 import pytest  # noqa: E402
 
 from pymt5.client import MT5WebClient  # noqa: E402
-from pymt5.constants import TRADE_RETCODE_DONE  # noqa: E402
+from pymt5.constants import (  # noqa: E402
+    DEFAULT_TOKEN_LENGTH,
+    PROP_F32,
+    PROP_F64,
+    PROP_FIXED_STRING,
+    PROP_I32,
+    PROP_I64,
+    PROP_U16,
+    PROP_U32,
+    TRADE_RETCODE_DONE,
+)
+from pymt5.protocol import SeriesCodec, pack_outer  # noqa: E402
+from pymt5.schemas import ACCOUNT_WEB_MAIN_SCHEMA  # noqa: E402
 
 
 @pytest.fixture
@@ -135,3 +147,126 @@ class FakeWebSocket:
 
     async def recv(self):
         return await self.__anext__()
+
+
+def mock_send(*, return_value=None, side_effect=None) -> AsyncMock:
+    """Return an AsyncMock for ``client.transport.send_command``.
+
+    Only non-None kwargs are passed through, so bare ``mock_send()``
+    keeps bare ``AsyncMock()`` semantics.
+    """
+    kwargs = {}
+    if return_value is not None:
+        kwargs["return_value"] = return_value
+    if side_effect is not None:
+        kwargs["side_effect"] = side_effect
+    return AsyncMock(**kwargs)
+
+
+def serialize_record(schema, field_names, values, *, string_default="") -> bytes:
+    """Serialize one named record; omitted fixed-strings use ``string_default``."""
+    fields = []
+    for field_spec, name in zip(schema, field_names):
+        entry = dict(field_spec)
+        prop_type = entry["propType"]
+        if name in values:
+            entry["propValue"] = values[name]
+        elif prop_type == PROP_FIXED_STRING:
+            entry["propValue"] = string_default
+        elif prop_type in (PROP_F32, PROP_F64):
+            entry["propValue"] = 0.0
+        else:
+            entry["propValue"] = 0
+        fields.append(entry)
+    return SeriesCodec.serialize(fields)
+
+
+def make_login_body() -> bytes:
+    """Build a minimal valid login response body (160 token + 8 session)."""
+    return bytes(160) + (42).to_bytes(8, "little", signed=False)
+
+
+def make_bootstrap_response_body(code=0, token=None, key=None, prefix=None) -> bytes:
+    """Build a valid (or invalid) bootstrap response body."""
+    pfx = prefix or bytes(2)
+    tok = token or (b"\xab" * DEFAULT_TOKEN_LENGTH)
+    k = key or (b"\xcd" * 16)
+    return pfx + tok + k
+
+
+def build_encrypted_response(cipher, command, code, body) -> bytes:
+    """Encrypt a response frame the same way the server would."""
+    inner = b"\x00\x00" + struct.pack("<H", command) + bytes([code]) + body
+    encrypted = cipher.encrypt(inner)
+    return pack_outer(encrypted)
+
+
+def build_tick_body(
+    symbol_id=1,
+    tick_time=1700000000,
+    fields=0,
+    bid=1.1000,
+    ask=1.1002,
+    last=0.0,
+    tick_volume=10,
+    time_ms_delta=500,
+    flags=0,
+) -> bytes:
+    """Serialize a single tick record into binary bytes."""
+    field_specs = [
+        {"propType": PROP_U32, "propValue": symbol_id},
+        {"propType": PROP_I32, "propValue": tick_time},
+        {"propType": PROP_U32, "propValue": fields},
+        {"propType": PROP_F64, "propValue": bid},
+        {"propType": PROP_F64, "propValue": ask},
+        {"propType": PROP_F64, "propValue": last},
+        {"propType": PROP_I64, "propValue": tick_volume},
+        {"propType": PROP_U32, "propValue": time_ms_delta},
+        {"propType": PROP_U16, "propValue": flags},
+    ]
+    return SeriesCodec.serialize(field_specs)
+
+
+def build_book_body(
+    symbol_id=42,
+    bid_count=1,
+    ask_count=1,
+    bid_price=1.10,
+    bid_volume=100,
+    ask_price=1.11,
+    ask_volume=200,
+) -> bytes:
+    """Build a book push body with count header, book header, and levels."""
+    count_header = struct.pack("<I", 1)
+    header_fields = [
+        {"propType": PROP_U32, "propValue": symbol_id},
+        {"propType": PROP_I32, "propValue": 0},
+        {"propType": PROP_I32, "propValue": 0},
+        {"propType": PROP_U32, "propValue": bid_count},
+        {"propType": PROP_U32, "propValue": ask_count},
+        {"propType": PROP_U16, "propValue": 0},
+    ]
+    header_data = SeriesCodec.serialize(header_fields)
+    bid_level = SeriesCodec.serialize(
+        [
+            {"propType": PROP_F64, "propValue": bid_price},
+            {"propType": PROP_I64, "propValue": bid_volume},
+        ]
+    )
+    ask_level = SeriesCodec.serialize(
+        [
+            {"propType": PROP_F64, "propValue": ask_price},
+            {"propType": PROP_I64, "propValue": ask_volume},
+        ]
+    )
+    return count_header + header_data + bid_level + ask_level
+
+
+def build_account_body() -> bytes:
+    """Build a minimal valid account response body."""
+    schema_with_values = []
+    for field in ACCOUNT_WEB_MAIN_SCHEMA:
+        entry = dict(field)
+        entry["propValue"] = 0.0 if field["propType"] == PROP_F64 else 0
+        schema_with_values.append(entry)
+    return SeriesCodec.serialize(schema_with_values)

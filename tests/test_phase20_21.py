@@ -12,17 +12,13 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from conftest import build_tick_body
 
 from pymt5._push_handlers import _PushHandlersMixin
 from pymt5._rate_limiter import TokenBucketRateLimiter
 from pymt5.constants import (
     CMD_GET_ACCOUNT,
     CMD_TICK_PUSH,
-    PROP_F64,
-    PROP_I32,
-    PROP_I64,
-    PROP_U16,
-    PROP_U32,
     TRADE_ACTION_CLOSE_BY,
     TRADE_ACTION_DEAL,
     TRADE_ACTION_MODIFY,
@@ -30,7 +26,6 @@ from pymt5.constants import (
     TRADE_ACTION_SLTP,
 )
 from pymt5.exceptions import MT5TimeoutError, SessionError, ValidationError
-from pymt5.protocol import SeriesCodec
 from pymt5.transport import CommandResult, MT5WebSocketTransport, TransportState
 from pymt5.types import SymbolInfo
 
@@ -66,22 +61,6 @@ def _create_push_mixin():
     obj._typed_account_handlers = []
     obj._callback_error_handlers = []
     return obj
-
-
-def _build_tick_body(symbol_id: int = 1, bid: float = 1.1, ask: float = 1.2) -> bytes:
-    """Build a minimal tick push body for one tick using SeriesCodec."""
-    field_specs = [
-        {"propType": PROP_U32, "propValue": symbol_id},
-        {"propType": PROP_I32, "propValue": 1700000000},
-        {"propType": PROP_U32, "propValue": 0},
-        {"propType": PROP_F64, "propValue": bid},
-        {"propType": PROP_F64, "propValue": ask},
-        {"propType": PROP_F64, "propValue": 0.0},
-        {"propType": PROP_I64, "propValue": 10},
-        {"propType": PROP_U32, "propValue": 500},
-        {"propType": PROP_U16, "propValue": 0},
-    ]
-    return SeriesCodec.serialize(field_specs)
 
 
 # =====================================================================
@@ -305,7 +284,7 @@ class TestTickCacheSetdefault:
     def test_first_tick_creates_deque_via_setdefault(self):
         obj = _create_push_mixin()
         obj._symbols_by_id = {1: SymbolInfo(name="EURUSD", symbol_id=1, digits=5)}
-        body = _build_tick_body(symbol_id=1, bid=1.1, ask=1.2)
+        body = build_tick_body(symbol_id=1, bid=1.1, ask=1.2)
         result = CommandResult(command=CMD_TICK_PUSH, code=0, body=body)
 
         obj._cache_tick_push(result)
@@ -318,7 +297,7 @@ class TestTickCacheSetdefault:
         obj._symbols_by_id = {1: SymbolInfo(name="EURUSD", symbol_id=1, digits=5)}
 
         for i in range(3):
-            body = _build_tick_body(symbol_id=1, bid=1.1 + i * 0.001, ask=1.2 + i * 0.001)
+            body = build_tick_body(symbol_id=1, bid=1.1 + i * 0.001, ask=1.2 + i * 0.001)
             result = CommandResult(command=CMD_TICK_PUSH, code=0, body=body)
             obj._cache_tick_push(result)
 
@@ -491,7 +470,7 @@ class TestTickHistoryLimits:
 
         # Add ticks for 3 symbols with max_tick_symbols=2
         for sym_id in [1, 2, 3]:
-            body = _build_tick_body(symbol_id=sym_id, bid=1.1, ask=1.2)
+            body = build_tick_body(symbol_id=sym_id, bid=1.1, ask=1.2)
             result = CommandResult(command=CMD_TICK_PUSH, code=0, body=body)
             obj._cache_tick_push(result)
 
@@ -507,7 +486,7 @@ class TestTickHistoryLimits:
         obj._symbols_by_id = {i: SymbolInfo(name=f"SYM{i}", symbol_id=i, digits=5) for i in range(1, 11)}
 
         for sym_id in range(1, 11):
-            body = _build_tick_body(symbol_id=sym_id, bid=1.1, ask=1.2)
+            body = build_tick_body(symbol_id=sym_id, bid=1.1, ask=1.2)
             result = CommandResult(command=CMD_TICK_PUSH, code=0, body=body)
             obj._cache_tick_push(result)
 
@@ -521,7 +500,7 @@ class TestTickHistoryLimits:
         }
 
         for sym_id in [1, 2]:
-            body = _build_tick_body(symbol_id=sym_id, bid=1.1, ask=1.2)
+            body = build_tick_body(symbol_id=sym_id, bid=1.1, ask=1.2)
             result = CommandResult(command=CMD_TICK_PUSH, code=0, body=body)
             obj._cache_tick_push(result)
 
@@ -539,7 +518,7 @@ class TestTickHistoryLimits:
         }
 
         for sym_id in [1, 2]:
-            body = _build_tick_body(symbol_id=sym_id, bid=1.1, ask=1.2)
+            body = build_tick_body(symbol_id=sym_id, bid=1.1, ask=1.2)
             result = CommandResult(command=CMD_TICK_PUSH, code=0, body=body)
             obj._cache_tick_push(result)
 
@@ -558,7 +537,7 @@ class TestTickHistoryLimits:
 
         # Tick for sym 1, then sym 2, then sym 1 again
         for sym_id in [1, 2, 1]:
-            body = _build_tick_body(symbol_id=sym_id, bid=1.1, ask=1.2)
+            body = build_tick_body(symbol_id=sym_id, bid=1.1, ask=1.2)
             result = CommandResult(command=CMD_TICK_PUSH, code=0, body=body)
             obj._cache_tick_push(result)
 

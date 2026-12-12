@@ -4,6 +4,7 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from conftest import mock_send
 
 from pymt5.client import MT5WebClient
 from pymt5.constants import CMD_LOGIN, CMD_LOGOUT
@@ -192,7 +193,7 @@ async def test_late_login_after_close_timeout_cannot_revive_session():
         await release.wait()
         return CommandResult(command=CMD_LOGIN, code=0, body=bytes(168))
 
-    client.transport.send_command = AsyncMock(side_effect=late_login)
+    client.transport.send_command = mock_send(side_effect=late_login)
     client.transport.close = AsyncMock()
     login_task = asyncio.create_task(client.login(123, "test"))
     await entered.wait()
@@ -220,7 +221,7 @@ async def test_late_logout_after_close_timeout_cannot_change_new_session():
         await release.wait()
         return CommandResult(command=CMD_LOGOUT, code=0, body=b"")
 
-    client.transport.send_command = AsyncMock(side_effect=late_logout)
+    client.transport.send_command = mock_send(side_effect=late_logout)
     client.transport.close = AsyncMock()
     logout_task = asyncio.create_task(client.logout())
     await entered.wait()
@@ -233,9 +234,7 @@ async def test_late_logout_after_close_timeout_cannot_change_new_session():
     release.set()
     with pytest.raises(SessionError, match="logout invalidated by close"):
         await logout_task
-    client.transport.send_command = AsyncMock(
-        return_value=CommandResult(command=CMD_LOGIN, code=0, body=bytes(168))
-    )
+    client.transport.send_command = mock_send(return_value=CommandResult(command=CMD_LOGIN, code=0, body=bytes(168)))
     await client.login(456, "new", auto_heartbeat=False)
     assert client._logged_in
     assert client._login_kwargs is not None
@@ -256,7 +255,7 @@ async def test_queued_old_logout_does_not_logout_new_session():
             return CommandResult(command=CMD_LOGIN, code=0, body=bytes(168))
         return CommandResult(command=command, code=0, body=b"")
 
-    client.transport.send_command = AsyncMock(side_effect=send)
+    client.transport.send_command = mock_send(side_effect=send)
     client.transport.close = AsyncMock()
     client.transport.connect = AsyncMock()
     old_login = asyncio.create_task(client.login(123, "old", auto_heartbeat=False))
@@ -297,9 +296,7 @@ async def test_unfinished_close_blocks_sessions_until_cleanup_finishes():
 
     client.transport.close = AsyncMock(side_effect=uncooperative_close)
     client.transport.connect = AsyncMock()
-    client.transport.send_command = AsyncMock(
-        return_value=CommandResult(command=CMD_LOGIN, code=0, body=bytes(168))
-    )
+    client.transport.send_command = mock_send(return_value=CommandResult(command=CMD_LOGIN, code=0, body=bytes(168)))
     close_task = asyncio.create_task(client.close())
     await close_entered.wait()
     await cancel_received.wait()

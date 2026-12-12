@@ -7,6 +7,7 @@ import struct
 from unittest.mock import AsyncMock
 
 import pytest
+from conftest import mock_send
 
 from pymt5.client import MT5WebClient, SymbolInfo, _parse_account_response
 from pymt5.constants import (
@@ -38,15 +39,14 @@ from pymt5.transport import CommandResult
 # ---- Login flow ----
 
 
-async def test_login_stores_credentials():
-    client = MT5WebClient()
+async def test_login_stores_credentials(make_build_client):
+    client = make_build_client(ready=True)
     # Mock transport.send_command for LOGIN
     token_bytes = bytes(160)
     session_id = (42).to_bytes(8, "little", signed=False)
     login_body = token_bytes + session_id
 
-    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_LOGIN, code=0, body=login_body))
-    client.transport.is_ready = True
+    client.transport.send_command = mock_send(return_value=CommandResult(command=CMD_LOGIN, code=0, body=login_body))
 
     token, session = await client.login(login=12345678, password="test", auto_heartbeat=False)
 
@@ -59,10 +59,9 @@ async def test_login_stores_credentials():
 # ---- subscribe_ticks ----
 
 
-async def test_subscribe_ticks_accumulates():
-    client = MT5WebClient()
-    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_SUBSCRIBE_TICKS, code=0, body=b""))
-    client.transport.is_ready = True
+async def test_subscribe_ticks_accumulates(make_build_client):
+    client = make_build_client(ready=True)
+    client.transport.send_command = mock_send(return_value=CommandResult(command=CMD_SUBSCRIBE_TICKS, code=0, body=b""))
 
     await client.subscribe_ticks([1, 2])
     assert client._subscribed_ids == [1, 2]
@@ -79,21 +78,19 @@ async def test_subscribe_ticks_accumulates():
 # ---- unsubscribe_ticks ----
 
 
-async def test_unsubscribe_ticks_removes():
-    client = MT5WebClient()
+async def test_unsubscribe_ticks_removes(make_build_client):
+    client = make_build_client(ready=True)
     client._subscribed_ids = [1, 2, 3]
-    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_SUBSCRIBE_TICKS, code=0, body=b""))
-    client.transport.is_ready = True
+    client.transport.send_command = mock_send(return_value=CommandResult(command=CMD_SUBSCRIBE_TICKS, code=0, body=b""))
 
     await client.unsubscribe_ticks([2])
     assert client._subscribed_ids == [1, 3]
 
 
-async def test_unsubscribe_ticks_all():
-    client = MT5WebClient()
+async def test_unsubscribe_ticks_all(make_build_client):
+    client = make_build_client(ready=True)
     client._subscribed_ids = [1, 2]
-    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_SUBSCRIBE_TICKS, code=0, body=b""))
-    client.transport.is_ready = True
+    client.transport.send_command = mock_send(return_value=CommandResult(command=CMD_SUBSCRIBE_TICKS, code=0, body=b""))
 
     await client.unsubscribe_ticks([1, 2])
     assert client._subscribed_ids == []
@@ -217,16 +214,14 @@ def test_on_handlers_return_callable():
 # ---- trade_request validation ----
 
 
-async def test_trade_request_volume_validation():
-    client = MT5WebClient()
-    client.transport.is_ready = True
+async def test_trade_request_volume_validation(make_build_client):
+    client = make_build_client(ready=True)
     with pytest.raises(ValueError, match="volume must be > 0"):
         await client.trade_request(trade_action=TRADE_ACTION_DEAL, volume=0)
 
 
-async def test_trade_request_pending_price_validation():
-    client = MT5WebClient()
-    client.transport.is_ready = True
+async def test_trade_request_pending_price_validation(make_build_client):
+    client = make_build_client(ready=True)
     with pytest.raises(ValueError, match="price_order must be > 0"):
         await client.trade_request(trade_action=TRADE_ACTION_PENDING, volume=100, price_order=0.0)
 
@@ -410,10 +405,9 @@ def test_parse_account_response_valid():
 # ---- subscribe_book tracks IDs ----
 
 
-async def test_subscribe_book_stores_ids():
-    client = MT5WebClient()
-    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_SUBSCRIBE_BOOK, code=0, body=b""))
-    client.transport.is_ready = True
+async def test_subscribe_book_stores_ids(make_build_client):
+    client = make_build_client(ready=True)
+    client.transport.send_command = mock_send(return_value=CommandResult(command=CMD_SUBSCRIBE_BOOK, code=0, body=b""))
 
     await client.subscribe_book([10, 20, 30])
     assert client._subscribed_book_ids == [10, 20, 30]
@@ -421,10 +415,9 @@ async def test_subscribe_book_stores_ids():
     assert struct.unpack_from("<I", sent_payload, 0)[0] == 3
 
 
-async def test_subscribe_book_accumulates():
-    client = MT5WebClient()
-    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_SUBSCRIBE_BOOK, code=0, body=b""))
-    client.transport.is_ready = True
+async def test_subscribe_book_accumulates(make_build_client):
+    client = make_build_client(ready=True)
+    client.transport.send_command = mock_send(return_value=CommandResult(command=CMD_SUBSCRIBE_BOOK, code=0, body=b""))
 
     await client.subscribe_book([10, 20])
     await client.subscribe_book([30])
@@ -434,11 +427,10 @@ async def test_subscribe_book_accumulates():
     assert struct.unpack_from("<I", sent_payload, 0)[0] == 3
 
 
-async def test_unsubscribe_book_removes():
-    client = MT5WebClient()
+async def test_unsubscribe_book_removes(make_build_client):
+    client = make_build_client(ready=True)
     client._subscribed_book_ids = [10, 20, 30]
-    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_SUBSCRIBE_BOOK, code=0, body=b""))
-    client.transport.is_ready = True
+    client.transport.send_command = mock_send(return_value=CommandResult(command=CMD_SUBSCRIBE_BOOK, code=0, body=b""))
 
     await client.unsubscribe_book([20])
     assert client._subscribed_book_ids == [10, 30]
@@ -615,7 +607,7 @@ async def test_get_full_symbol_info_parses_extended_bond_fields():
         ]
     )
     body = struct.pack("<I", 1) + record
-    client.transport.send_command = AsyncMock(return_value=CommandResult(command=18, code=0, body=body))
+    client.transport.send_command = mock_send(return_value=CommandResult(command=18, code=0, body=body))
 
     info = await client.get_full_symbol_info("OFZ26238")
 
@@ -969,9 +961,8 @@ async def test_order_check_no_money():
     assert result["margin_free"] == pytest.approx(-50.0)
 
 
-async def test_terminal_info_uses_account_config_fields():
-    client = MT5WebClient()
-    client.transport.is_ready = True
+async def test_terminal_info_uses_account_config_fields(make_build_client):
+    client = make_build_client(ready=True)
     client.get_account = AsyncMock(
         return_value={
             "server_build": 5687,
@@ -1051,7 +1042,7 @@ def test_reconnect_guard_skips_if_in_progress():
 
 async def test_terminal_info_raises_protocol_error_on_nonzero_cmd3_code():
     client = MT5WebClient()
-    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_GET_ACCOUNT, code=1, body=b""))
+    client.transport.send_command = mock_send(return_value=CommandResult(command=CMD_GET_ACCOUNT, code=1, body=b""))
     with pytest.raises(ProtocolError) as excinfo:
         await client.terminal_info()
     assert str(excinfo.value) == f"account command {CMD_GET_ACCOUNT} failed: code=1"
@@ -1060,7 +1051,7 @@ async def test_terminal_info_raises_protocol_error_on_nonzero_cmd3_code():
 async def test_get_rates_propagates_protocol_error_from_get_account_and_caches_nothing():
     client = MT5WebClient()
     client._server_offset_cache = None
-    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_GET_ACCOUNT, code=1, body=b""))
+    client.transport.send_command = mock_send(return_value=CommandResult(command=CMD_GET_ACCOUNT, code=1, body=b""))
     with pytest.raises(ProtocolError) as excinfo:
         await client.get_rates("EURUSD", 60, 1700000000, 1700003600)
     assert str(excinfo.value) == f"account command {CMD_GET_ACCOUNT} failed: code=1"

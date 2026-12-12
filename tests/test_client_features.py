@@ -6,9 +6,9 @@ trade result push, symbol details push, spread schema."""
 
 import asyncio
 import struct
-from unittest.mock import AsyncMock
 
 import pytest
+from conftest import mock_send
 
 from pymt5.client import (
     TRADE_RESPONSE_SCHEMA,
@@ -309,7 +309,7 @@ def test_is_connected_default():
 def test_send_raw_command_marks_bootstrap_state_dirty_for_cmd52():
     client = MT5WebClient()
     client._bootstrap_pristine = True
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=52, code=0, body=b""),
     )
 
@@ -324,9 +324,8 @@ def test_send_raw_command_marks_bootstrap_state_dirty_for_cmd52():
     client.transport.send_command.assert_awaited_once_with(52, b"")
 
 
-def test_send_bootstrap_command_52_requires_pristine_connection():
-    client = MT5WebClient()
-    client.transport.is_ready = True
+def test_send_bootstrap_command_52_requires_pristine_connection(make_build_client):
+    client = make_build_client(ready=True)
 
     loop = asyncio.new_event_loop()
     try:
@@ -336,11 +335,10 @@ def test_send_bootstrap_command_52_requires_pristine_connection():
         loop.close()
 
 
-def test_send_bootstrap_command_52_sends_reserved_command():
-    client = MT5WebClient()
-    client.transport.is_ready = True
+def test_send_bootstrap_command_52_sends_reserved_command(make_build_client):
+    client = make_build_client(ready=True)
     client._bootstrap_pristine = True
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=52, code=0, body=b""),
     )
 

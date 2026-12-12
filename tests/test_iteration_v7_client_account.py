@@ -8,6 +8,7 @@ import time
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from conftest import make_login_body, mock_send
 from websockets.datastructures import Headers
 from websockets.exceptions import ConnectionClosedError, InvalidStatus
 from websockets.http11 import Response
@@ -34,10 +35,6 @@ from pymt5.exceptions import MT5ConnectionError, MT5TimeoutError, ProtocolError,
 from pymt5.protocol import SeriesCodec
 from pymt5.transport import CommandResult, TransportState
 from pymt5.types import AccountOpeningRequest, DemoAccountRequest, RealAccountRequest
-
-
-def _make_login_body() -> bytes:
-    return bytes(160) + (42).to_bytes(8, "little", signed=False)
 
 
 def _open_account_body(code: int = 0, login: int = 123456) -> bytes:
@@ -97,7 +94,7 @@ async def test_reconnect_attempt_metrics_error_does_not_abort_reconnect(caplog) 
     new_transport.close = AsyncMock()
     new_transport.is_ready = True
     new_transport.send_command = AsyncMock(
-        return_value=CommandResult(command=CMD_LOGIN, code=0, body=_make_login_body()),
+        return_value=CommandResult(command=CMD_LOGIN, code=0, body=make_login_body()),
     )
 
     caplog.set_level("WARNING", logger="pymt5.client")
@@ -135,7 +132,7 @@ async def test_reconnect_success_metrics_error_does_not_close_restored_session(c
     new_transport.close = AsyncMock()
     new_transport.is_ready = True
     new_transport.send_command = AsyncMock(
-        return_value=CommandResult(command=CMD_LOGIN, code=0, body=_make_login_body()),
+        return_value=CommandResult(command=CMD_LOGIN, code=0, body=make_login_body()),
     )
 
     caplog.set_level("WARNING", logger="pymt5.client")
@@ -157,10 +154,9 @@ async def test_reconnect_success_metrics_error_does_not_close_restored_session(c
 # ---------------------------------------------------------------------------
 
 
-async def test_init_session_waits_for_session_lock_and_rejects_stale_generation() -> None:
-    client = MT5WebClient()
-    client.transport.is_ready = True
-    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_INIT, code=0, body=b""))
+async def test_init_session_waits_for_session_lock_and_rejects_stale_generation(make_build_client) -> None:
+    client = make_build_client(ready=True)
+    client.transport.send_command = mock_send(return_value=CommandResult(command=CMD_INIT, code=0, body=b""))
 
     await client._session_lock.acquire()
     init_task = asyncio.create_task(client.init_session())
@@ -177,7 +173,7 @@ async def test_init_session_rejects_when_transport_not_ready() -> None:
     client = MT5WebClient()
     client.transport.is_ready = False
     client._bootstrap_pristine = True
-    client.transport.send_command = AsyncMock()
+    client.transport.send_command = mock_send()
 
     with pytest.raises(SessionError, match="transport not ready"):
         await client.init_session()
@@ -185,9 +181,8 @@ async def test_init_session_rejects_when_transport_not_ready() -> None:
     client.transport.send_command.assert_not_awaited()
 
 
-async def test_init_session_rejects_invalidated_session_after_send() -> None:
-    client = MT5WebClient()
-    client.transport.is_ready = True
+async def test_init_session_rejects_invalidated_session_after_send(make_build_client) -> None:
+    client = make_build_client(ready=True)
     client.transport.close = AsyncMock()
     sent = asyncio.Event()
     release = asyncio.Event()
@@ -197,7 +192,7 @@ async def test_init_session_rejects_invalidated_session_after_send() -> None:
         await release.wait()
         return CommandResult(command=command, code=0, body=b"")
 
-    client.transport.send_command = AsyncMock(side_effect=slow_send)
+    client.transport.send_command = mock_send(side_effect=slow_send)
     init_task = asyncio.create_task(client.init_session())
     close_task: asyncio.Task[None] | None = None
     try:
@@ -214,23 +209,21 @@ async def test_init_session_rejects_invalidated_session_after_send() -> None:
         await init_task
 
 
-async def test_init_session_rejects_when_close_in_progress() -> None:
-    client = MT5WebClient()
-    client.transport.is_ready = True
+async def test_init_session_rejects_when_close_in_progress(make_build_client) -> None:
+    client = make_build_client(ready=True)
     client._closing = True
-    client.transport.send_command = AsyncMock()
+    client.transport.send_command = mock_send()
 
     with pytest.raises(SessionError, match="close cleanup is still in progress"):
         await client.init_session()
     client.transport.send_command.assert_not_awaited()
 
 
-async def test_init_session_success_under_lock() -> None:
-    client = MT5WebClient()
-    client.transport.is_ready = True
+async def test_init_session_success_under_lock(make_build_client) -> None:
+    client = make_build_client(ready=True)
     client._bootstrap_pristine = True
     expected = CommandResult(command=CMD_INIT, code=0, body=b"ok")
-    client.transport.send_command = AsyncMock(return_value=expected)
+    client.transport.send_command = mock_send(return_value=expected)
 
     result = await client.init_session()
     assert result is expected
@@ -289,8 +282,8 @@ async def test_foreground_login_cancels_active_reconnect_task() -> None:
     client._reconnect_task = reconnect_task
     try:
         await asyncio.wait_for(entered.wait(), timeout=1.0)
-        client.transport.send_command = AsyncMock(
-            return_value=CommandResult(command=CMD_LOGIN, code=0, body=_make_login_body()),
+        client.transport.send_command = mock_send(
+            return_value=CommandResult(command=CMD_LOGIN, code=0, body=make_login_body()),
         )
 
         token, session_id = await client.login(login=123, password="pw", auto_heartbeat=False)
@@ -317,7 +310,7 @@ async def test_reconnect_loop_own_login_does_not_cancel_itself() -> None:
     new_transport.close = AsyncMock()
     new_transport.is_ready = True
     new_transport.send_command = AsyncMock(
-        return_value=CommandResult(command=CMD_LOGIN, code=0, body=_make_login_body()),
+        return_value=CommandResult(command=CMD_LOGIN, code=0, body=make_login_body()),
     )
 
     try:
@@ -560,7 +553,7 @@ async def test_foreground_login_rejects_concurrent_close_during_reconnect_cancel
     close_task: asyncio.Task[None] | None = None
     try:
         await asyncio.wait_for(entered.wait(), timeout=1.0)
-        client.transport.send_command = AsyncMock()
+        client.transport.send_command = mock_send()
         client.transport.close = AsyncMock()
 
         login_task = asyncio.create_task(client.login(123, "pw", auto_heartbeat=False))
@@ -641,8 +634,11 @@ def test_on_health_degraded_validates_threshold_ms(threshold_ms) -> None:
 # ---------------------------------------------------------------------------
 
 
-async def test_logout_clears_subscriptions_and_caches_without_cross_session_resubscribe() -> None:
-    client = MT5WebClient(auto_reconnect=True, max_reconnect_attempts=1, reconnect_delay=0.0)
+async def test_logout_clears_subscriptions_and_caches_without_cross_session_resubscribe(make_build_client) -> None:
+    client = make_build_client(ready=True)
+    client._auto_reconnect = True
+    client._max_reconnect_attempts = 1
+    client._reconnect_delay = 0.0
     client._logged_in = True
     client._login_kwargs = {"login": 1, "password": "old"}
     client._subscribed_ids = [10, 20]
@@ -652,11 +648,10 @@ async def test_logout_clears_subscriptions_and_caches_without_cross_session_resu
     client._book_cache_by_id[30] = {"symbol": "EURUSD"}
     client._book_cache_by_name["EURUSD"] = {"symbol": "EURUSD"}
 
-    client.transport.is_ready = True
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         side_effect=[
             CommandResult(command=10, code=0, body=b""),  # CMD_LOGOUT
-            CommandResult(command=CMD_LOGIN, code=0, body=_make_login_body()),
+            CommandResult(command=CMD_LOGIN, code=0, body=make_login_body()),
         ]
     )
 
@@ -677,7 +672,7 @@ async def test_logout_clears_subscriptions_and_caches_without_cross_session_resu
     new_transport.close = AsyncMock()
     new_transport.is_ready = True
     new_transport.send_command = AsyncMock(
-        return_value=CommandResult(command=CMD_LOGIN, code=0, body=_make_login_body()),
+        return_value=CommandResult(command=CMD_LOGIN, code=0, body=make_login_body()),
     )
     client.transport.close = AsyncMock()
     client.subscribe_ticks = AsyncMock()
@@ -746,7 +741,7 @@ async def test_heartbeat_loop_catches_websocket_exception(caplog) -> None:
             raise ConnectionClosedError(None, None)
         raise asyncio.CancelledError
 
-    client.transport.send_command = AsyncMock(side_effect=ping_raises)
+    client.transport.send_command = mock_send(side_effect=ping_raises)
     caplog.set_level("WARNING", logger="pymt5.client")
     await client._heartbeat_loop()
 
@@ -778,7 +773,7 @@ async def test_reconnect_loop_catches_websocket_exception_and_cleans_transport()
     good_transport.close = AsyncMock()
     good_transport.is_ready = True
     good_transport.send_command = AsyncMock(
-        return_value=CommandResult(command=CMD_LOGIN, code=0, body=_make_login_body()),
+        return_value=CommandResult(command=CMD_LOGIN, code=0, body=make_login_body()),
     )
 
     try:
@@ -993,7 +988,7 @@ async def test_pool_broadcast_methods_log_warnings_on_errors(caplog) -> None:
 
 async def test_disable_otp_raises_protocol_error_on_nonzero_code() -> None:
     client = MT5WebClient()
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_OTP_SETUP, code=4, body=b""),
     )
 
@@ -1004,50 +999,49 @@ async def test_disable_otp_raises_protocol_error_on_nonzero_code() -> None:
 async def test_change_password_validates_code_and_body_length() -> None:
     client = MT5WebClient()
 
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_CHANGE_PASSWORD, code=2, body=struct.pack("<i", 0)),
     )
     with pytest.raises(ProtocolError, match="change_password failed"):
         await client.change_password("new", "old")
 
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_CHANGE_PASSWORD, code=0, body=b"\x01\x02"),
     )
     with pytest.raises(ProtocolError, match="change_password response too short"):
         await client.change_password("new", "old")
 
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_CHANGE_PASSWORD, code=0, body=struct.pack("<i", -5)),
     )
     assert await client.change_password("new", "old") == -5
 
 
-async def test_opening_commands_raise_protocol_error_on_nonzero_code() -> None:
-    client = MT5WebClient()
-    client.transport.is_ready = True
+async def test_opening_commands_raise_protocol_error_on_nonzero_code(make_build_client) -> None:
+    client = make_build_client(ready=True)
     demo_req = DemoAccountRequest(first_name="Ada", second_name="Lovelace")
     real_req = RealAccountRequest(first_name="Ada", second_name="Lovelace")
     base_req = AccountOpeningRequest(first_name="Ada", second_name="Lovelace")
 
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_OPEN_DEMO, code=5, body=_open_account_body(code=0)),
     )
     with pytest.raises(ProtocolError, match="open_demo_account failed"):
         await client.open_demo_account(demo_req, initialize=False)
 
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_OPEN_REAL, code=6, body=_open_account_body(code=0)),
     )
     with pytest.raises(ProtocolError, match="open_real_account failed"):
         await client.open_real_account(real_req, initialize=False)
 
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_VERIFY_CODE, code=7, body=b""),
     )
     with pytest.raises(ProtocolError, match="request_opening_verification failed"):
         await client.request_opening_verification(base_req, initialize=False)
 
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_SEND_VERIFY_CODES, code=8, body=b""),
     )
     with pytest.raises(ProtocolError, match="submit_opening_verification failed"):
@@ -1058,19 +1052,19 @@ async def test_verification_commands_reject_short_or_empty_body() -> None:
     client = MT5WebClient()
     base_req = AccountOpeningRequest(first_name="Ada", second_name="Lovelace")
 
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_VERIFY_CODE, code=0, body=b""),
     )
     with pytest.raises(ProtocolError, match="request_opening_verification response too short"):
         await client.request_opening_verification(base_req, initialize=False)
 
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_SEND_VERIFY_CODES, code=0, body=b"\x01"),
     )
     with pytest.raises(ProtocolError, match="submit_opening_verification response too short"):
         await client.submit_opening_verification(base_req, initialize=False)
 
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_VERIFY_CODE, code=0, body=_verification_body(True, False)),
     )
     status = await client.request_opening_verification(base_req, initialize=False)
@@ -1188,7 +1182,7 @@ async def test_foreground_connect_tracks_timed_out_reconnect_task_in_quiescence(
 
 async def test_get_account_raises_protocol_error_on_nonzero_cmd3_code() -> None:
     client = MT5WebClient()
-    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_GET_ACCOUNT, code=1, body=b""))
+    client.transport.send_command = mock_send(return_value=CommandResult(command=CMD_GET_ACCOUNT, code=1, body=b""))
     with pytest.raises(ProtocolError) as excinfo:
         await client.get_account()
     assert str(excinfo.value) == f"account command {CMD_GET_ACCOUNT} failed: code=1"
@@ -1198,7 +1192,7 @@ async def test_get_account_raises_protocol_error_on_nonzero_cmd3_code() -> None:
 
 async def test_account_info_alias_raises_protocol_error_on_nonzero_cmd3_code() -> None:
     client = MT5WebClient()
-    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_GET_ACCOUNT, code=1, body=b""))
+    client.transport.send_command = mock_send(return_value=CommandResult(command=CMD_GET_ACCOUNT, code=1, body=b""))
     with pytest.raises(ProtocolError) as excinfo:
         await client.account_info()
     assert str(excinfo.value) == f"account command {CMD_GET_ACCOUNT} failed: code=1"
@@ -1208,7 +1202,7 @@ async def test_account_info_alias_raises_protocol_error_on_nonzero_cmd3_code() -
 
 async def test_version_returns_none_minus99_on_nonzero_cmd3_code() -> None:
     client = MT5WebClient()
-    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_GET_ACCOUNT, code=1, body=b""))
+    client.transport.send_command = mock_send(return_value=CommandResult(command=CMD_GET_ACCOUNT, code=1, body=b""))
     assert await client.version() is None
     assert client.last_error()[0] == -99
 

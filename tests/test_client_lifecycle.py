@@ -11,6 +11,7 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from conftest import make_login_body, mock_send
 
 from pymt5.client import MT5WebClient
 from pymt5.constants import CMD_LOGIN, CMD_LOGOUT, CMD_PING
@@ -20,13 +21,6 @@ from pymt5.transport import CommandResult, MT5WebSocketTransport
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-
-def _make_login_body() -> bytes:
-    """Build a minimal valid login response body (160 token + 8 session)."""
-    token_bytes = bytes(160)
-    session_id = (42).to_bytes(8, "little", signed=False)
-    return token_bytes + session_id
 
 
 def _ok_result(command: int = 0) -> CommandResult:
@@ -55,7 +49,7 @@ class _StatefulReconnectTransport(MT5WebSocketTransport):
 
     async def send_command(self, command: int, payload: bytes | None = None) -> CommandResult:
         if command == CMD_LOGIN and self.is_ready:
-            return CommandResult(command=CMD_LOGIN, code=0, body=_make_login_body())
+            return CommandResult(command=CMD_LOGIN, code=0, body=make_login_body())
         return await super().send_command(command, payload)
 
 
@@ -86,10 +80,9 @@ async def test_connect_returns_self():
 # ---------------------------------------------------------------------------
 
 
-async def test_initialize_connects_when_transport_not_ready():
+async def test_initialize_connects_when_transport_not_ready(make_build_client):
     """initialize() calls connect() if transport.is_ready is False."""
-    client = MT5WebClient()
-    client.transport.is_ready = False
+    client = make_build_client(ready=False)
     client.transport.connect = AsyncMock()
 
     # After connect, transport.is_ready should be True for init_session
@@ -97,17 +90,16 @@ async def test_initialize_connects_when_transport_not_ready():
         client.transport.is_ready = True
 
     client.transport.connect.side_effect = _fake_connect
-    client.transport.send_command = AsyncMock(return_value=_ok_result())
+    client.transport.send_command = mock_send(return_value=_ok_result())
     await client.initialize()
     client.transport.connect.assert_awaited_once()
 
 
-async def test_initialize_skips_connect_when_ready():
+async def test_initialize_skips_connect_when_ready(make_build_client):
     """initialize() does not call connect() when transport is already ready."""
-    client = MT5WebClient()
-    client.transport.is_ready = True
+    client = make_build_client(ready=True)
     client.transport.connect = AsyncMock()
-    client.transport.send_command = AsyncMock(return_value=_ok_result())
+    client.transport.send_command = mock_send(return_value=_ok_result())
     await client.initialize()
     client.transport.connect.assert_not_awaited()
 
@@ -123,7 +115,7 @@ async def test_close_when_logged_in():
     client._logged_in = True
     client._login_kwargs = {"login": 123, "password": "test"}
     client._bootstrap_pristine = True
-    client.transport.send_command = AsyncMock(return_value=_ok_result())
+    client.transport.send_command = mock_send(return_value=_ok_result())
     client.transport.close = AsyncMock()
 
     await client.close()
@@ -157,7 +149,7 @@ async def test_close_stops_heartbeat():
     client.transport.close = AsyncMock()
 
     # Start a heartbeat
-    client.transport.send_command = AsyncMock(return_value=_ok_result())
+    client.transport.send_command = mock_send(return_value=_ok_result())
     client._heartbeat_interval = 999  # won't actually fire
     client._start_heartbeat()
     assert client._heartbeat_task is not None
@@ -170,7 +162,7 @@ async def test_close_propagates_logout_error_after_cleanup():
     """close() reports a logout failure after closing the transport."""
     client = MT5WebClient()
     client._logged_in = True
-    client.transport.send_command = AsyncMock(side_effect=RuntimeError("gone"))
+    client.transport.send_command = mock_send(side_effect=RuntimeError("gone"))
     client.transport.close = AsyncMock()
 
     with pytest.raises(RuntimeError, match="gone"):
@@ -232,7 +224,7 @@ async def test_async_context_manager_enter_exit():
     client = MT5WebClient()
     client.transport.connect = AsyncMock()
     client.transport.close = AsyncMock()
-    client.transport.send_command = AsyncMock(return_value=_ok_result())
+    client.transport.send_command = mock_send(return_value=_ok_result())
 
     async with client as ctx:
         assert ctx is client
@@ -263,7 +255,7 @@ async def test_async_context_manager_close_on_exception():
 async def test_start_heartbeat_creates_task():
     """_start_heartbeat() creates a background heartbeat task."""
     client = MT5WebClient()
-    client.transport.send_command = AsyncMock(return_value=_ok_result())
+    client.transport.send_command = mock_send(return_value=_ok_result())
     client._heartbeat_interval = 999
 
     client._start_heartbeat()
@@ -329,7 +321,7 @@ async def test_heartbeat_loop_calls_ping():
             raise asyncio.CancelledError
         return _ok_result(CMD_PING)
 
-    client.transport.send_command = AsyncMock(side_effect=_count_ping)
+    client.transport.send_command = mock_send(side_effect=_count_ping)
     # Run the heartbeat briefly
     client._start_heartbeat()
     await asyncio.sleep(0.05)
@@ -350,7 +342,7 @@ async def test_heartbeat_loop_handles_ping_failure():
             raise MT5ConnectionError("network error")
         return _ok_result(CMD_PING)
 
-    client.transport.send_command = AsyncMock(side_effect=_failing_ping)
+    client.transport.send_command = mock_send(side_effect=_failing_ping)
     client._start_heartbeat()
     await asyncio.sleep(0.08)
     client._stop_heartbeat()
@@ -362,7 +354,7 @@ async def test_heartbeat_loop_stops_on_cancel():
     """_heartbeat_loop exits cleanly on CancelledError (it catches it)."""
     client = MT5WebClient()
     client._heartbeat_interval = 0.01
-    client.transport.send_command = AsyncMock(return_value=_ok_result(CMD_PING))
+    client.transport.send_command = mock_send(return_value=_ok_result(CMD_PING))
 
     task = asyncio.create_task(client._heartbeat_loop())
     await asyncio.sleep(0.03)
@@ -445,7 +437,7 @@ async def test_reconnect_loop_success():
     client._subscribed_ids = [1, 2]
     client._subscribed_book_ids = [3]
 
-    login_body = _make_login_body()
+    login_body = make_login_body()
 
     # Create a mock transport that the constructor will return
     new_transport = MagicMock()
@@ -521,7 +513,7 @@ async def test_reconnect_loop_succeeds_on_second_attempt():
 
     attempt_count = 0
 
-    login_body = _make_login_body()
+    login_body = make_login_body()
 
     def _make_transport(uri, timeout=30.0, **_kwargs):
         nonlocal attempt_count
@@ -567,7 +559,7 @@ async def test_reconnect_real_login_retries_after_failure(failure: str):
         transport.close = AsyncMock()
         code = 3 if failure == "login" and index == 0 else 0
         transport.send_command = AsyncMock(
-            return_value=CommandResult(command=CMD_LOGIN, code=code, body=_make_login_body())
+            return_value=CommandResult(command=CMD_LOGIN, code=code, body=make_login_body())
         )
         transports.append(transport)
 
@@ -594,9 +586,7 @@ async def test_reconnect_exhausted_after_subscribe_failure_clears_login_state():
     transport = MagicMock()
     transport.connect = AsyncMock()
     transport.close = AsyncMock()
-    transport.send_command = AsyncMock(
-        return_value=CommandResult(command=CMD_LOGIN, code=0, body=_make_login_body())
-    )
+    transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_LOGIN, code=0, body=make_login_body()))
     with patch("pymt5.client.MT5WebSocketTransport", return_value=transport):
         await client._reconnect_loop()
     assert client._logged_in is False
@@ -731,7 +721,7 @@ async def test_reconnect_loop_no_resubscribe_without_subscriptions():
     client._subscribed_book_ids = []
     client.transport.close = AsyncMock()
 
-    login_body = _make_login_body()
+    login_body = make_login_body()
     new_transport = MagicMock()
     new_transport.connect = AsyncMock()
     new_transport.close = AsyncMock()
@@ -794,10 +784,9 @@ async def test_bootstrap_command_52_raises_when_not_ready():
         await client.send_bootstrap_command_52()
 
 
-async def test_bootstrap_command_52_raises_after_login():
+async def test_bootstrap_command_52_raises_after_login(make_build_client):
     """send_bootstrap_command_52() raises when session is not pristine."""
-    client = MT5WebClient()
-    client.transport.is_ready = True
+    client = make_build_client(ready=True)
     client._logged_in = True
     client._bootstrap_pristine = True
 
@@ -810,14 +799,13 @@ async def test_bootstrap_command_52_raises_after_login():
 # ---------------------------------------------------------------------------
 
 
-async def test_login_starts_heartbeat_when_auto():
+async def test_login_starts_heartbeat_when_auto(make_build_client):
     """login() with auto_heartbeat=True starts the heartbeat task."""
-    client = MT5WebClient()
-    login_body = _make_login_body()
-    client.transport.send_command = AsyncMock(
+    client = make_build_client(ready=True)
+    login_body = make_login_body()
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_LOGIN, code=0, body=login_body),
     )
-    client.transport.is_ready = True
 
     token, session = await client.login(login=12345, password="pw", auto_heartbeat=True)
 
@@ -832,8 +820,8 @@ async def test_login_starts_heartbeat_when_auto():
 async def test_login_stores_credentials():
     """login() stores _login_kwargs for potential reconnect."""
     client = MT5WebClient()
-    login_body = _make_login_body()
-    client.transport.send_command = AsyncMock(
+    login_body = make_login_body()
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_LOGIN, code=0, body=login_body),
     )
 
@@ -850,10 +838,10 @@ async def test_login_stores_credentials():
     assert client._login_kwargs["url"] == "https://example.com"
 
 
-@pytest.mark.parametrize("body", [b"", _make_login_body()])
+@pytest.mark.parametrize("body", [b"", make_login_body()])
 async def test_login_rejection_reports_response_code_without_authenticating(body: bytes):
     client = MT5WebClient()
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_LOGIN, code=3, body=body),
     )
     client._start_heartbeat = MagicMock()
@@ -864,10 +852,10 @@ async def test_login_rejection_reports_response_code_without_authenticating(body
     client._start_heartbeat.assert_not_called()
 
 
-@pytest.mark.parametrize("body", [b"", _make_login_body()[:-1]])
+@pytest.mark.parametrize("body", [b"", make_login_body()[:-1]])
 async def test_login_success_with_truncated_body_is_protocol_error(body: bytes):
     client = MT5WebClient()
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_LOGIN, code=0, body=body),
     )
     client._start_heartbeat = MagicMock()
@@ -882,7 +870,7 @@ async def test_login_while_logged_in_requires_logout_without_sending():
     client = MT5WebClient()
     client._logged_in = True
     client._login_kwargs = {"login": 123, "password": "old"}
-    client.transport.send_command = AsyncMock()
+    client.transport.send_command = mock_send()
     with pytest.raises(SessionError, match="logout"):
         await client.login(login=456, password="new")
     client.transport.send_command.assert_not_awaited()
@@ -902,14 +890,14 @@ async def test_logout_waits_for_inflight_login_then_invalidates_session():
         if command == CMD_LOGIN:
             login_sent.set()
             await release_login.wait()
-            return CommandResult(command=command, code=0, body=_make_login_body())
+            return CommandResult(command=command, code=0, body=make_login_body())
         return _ok_result(command)
 
     async def logout():
         logout_started.set()
         await client.logout()
 
-    client.transport.send_command = AsyncMock(side_effect=send)
+    client.transport.send_command = mock_send(side_effect=send)
     login_task = asyncio.create_task(client.login(login=123, password="old", auto_heartbeat=False))
     await login_sent.wait()
     logout_task = asyncio.create_task(logout())
@@ -1096,10 +1084,12 @@ async def test_logout_clears_credentials_then_allows_new_login():
     client = MT5WebClient(auto_reconnect=True)
     client._logged_in = True
     client._login_kwargs = {"login": 123, "password": "old"}
-    client.transport.send_command = AsyncMock(side_effect=[
-        _ok_result(CMD_LOGOUT),
-        CommandResult(command=CMD_LOGIN, code=0, body=_make_login_body()),
-    ])
+    client.transport.send_command = mock_send(
+        side_effect=[
+            _ok_result(CMD_LOGOUT),
+            CommandResult(command=CMD_LOGIN, code=0, body=make_login_body()),
+        ]
+    )
     await client.logout()
     assert client._logged_in is False
     assert client._login_kwargs is None
@@ -1115,7 +1105,7 @@ async def test_logout_rejection_preserves_session_and_credentials():
     client = MT5WebClient()
     client._logged_in = True
     client._login_kwargs = {"login": 123, "password": "old"}
-    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_LOGOUT, code=3, body=b""))
+    client.transport.send_command = mock_send(return_value=CommandResult(command=CMD_LOGOUT, code=3, body=b""))
     with pytest.raises(SessionError, match="response code 3"):
         await client.logout()
     assert client._logged_in is True
@@ -1130,7 +1120,7 @@ async def test_logout_rejection_preserves_session_and_credentials():
 async def test_ping_sends_command():
     """ping() sends CMD_PING via transport."""
     client = MT5WebClient()
-    client.transport.send_command = AsyncMock(return_value=_ok_result(CMD_PING))
+    client.transport.send_command = mock_send(return_value=_ok_result(CMD_PING))
 
     await client.ping()
 
@@ -1151,7 +1141,7 @@ async def test_logout_sends_command_and_clears_state():
     client._start_heartbeat()
     assert client._heartbeat_task is not None
 
-    client.transport.send_command = AsyncMock(return_value=_ok_result(CMD_LOGOUT))
+    client.transport.send_command = mock_send(return_value=_ok_result(CMD_LOGOUT))
 
     await client.logout()
 
@@ -1254,7 +1244,7 @@ def test_build_otp_setup_payload_includes_otp_fields():
 async def test_full_lifecycle():
     """Exercise the full connect -> login -> ping -> logout -> close path."""
     client = MT5WebClient()
-    login_body = _make_login_body()
+    login_body = make_login_body()
 
     client.transport.connect = AsyncMock()
     client.transport.close = AsyncMock()
@@ -1268,7 +1258,7 @@ async def test_full_lifecycle():
     async def _route(cmd, payload=b""):
         return call_responses.get(cmd, _ok_result(cmd))
 
-    client.transport.send_command = AsyncMock(side_effect=_route)
+    client.transport.send_command = mock_send(side_effect=_route)
 
     # Connect
     await client.connect()
@@ -1299,7 +1289,7 @@ async def test_full_lifecycle():
 async def test_context_manager_with_login():
     """Test async context manager with login/logout inside the block."""
     client = MT5WebClient()
-    login_body = _make_login_body()
+    login_body = make_login_body()
 
     client.transport.connect = AsyncMock()
     client.transport.close = AsyncMock()
@@ -1312,7 +1302,7 @@ async def test_context_manager_with_login():
     async def _route(cmd, payload=b""):
         return call_responses.get(cmd, _ok_result(cmd))
 
-    client.transport.send_command = AsyncMock(side_effect=_route)
+    client.transport.send_command = mock_send(side_effect=_route)
 
     async with client:
         token, session = await client.login(
@@ -1375,7 +1365,7 @@ async def test_reconnect_loop_replaces_transport():
     old_transport = client.transport
     old_transport.close = AsyncMock()
 
-    login_body = _make_login_body()
+    login_body = make_login_body()
     new_transport = MagicMock()
     new_transport.connect = AsyncMock()
     new_transport.close = AsyncMock()
@@ -1516,7 +1506,7 @@ async def test_close_reconnect_transport_preserves_cancellation_when_close_is_do
 
 async def test_login_waiting_for_session_lock_rejects_stale_generation():
     client = MT5WebClient()
-    client.transport.send_command = AsyncMock()
+    client.transport.send_command = mock_send()
     await client._session_lock.acquire()
     login_task = asyncio.create_task(client.login(1, "test", auto_heartbeat=False))
     await asyncio.sleep(0)
@@ -1530,7 +1520,7 @@ async def test_login_waiting_for_session_lock_rejects_stale_generation():
 
 async def test_logout_propagates_caller_cancellation_while_cancelling_reconnect():
     client = MT5WebClient()
-    client.transport.send_command = AsyncMock()
+    client.transport.send_command = mock_send()
     cancelled = asyncio.Event()
     release = asyncio.Event()
 
@@ -1556,7 +1546,7 @@ async def test_logout_propagates_caller_cancellation_while_cancelling_reconnect(
 
 async def test_logout_rejects_generation_changed_by_cancelled_reconnect():
     client = MT5WebClient()
-    client.transport.send_command = AsyncMock()
+    client.transport.send_command = mock_send()
 
     async def reconnect():
         try:

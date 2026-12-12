@@ -18,6 +18,7 @@ from collections import deque
 from unittest.mock import AsyncMock
 
 import pytest
+from conftest import mock_send
 
 from pymt5.client import MT5WebClient
 from pymt5.constants import (
@@ -104,10 +105,9 @@ def _build_rate_bar_body(bars: list[dict]) -> bytes:
     return body
 
 
-def _make_client_with_symbols() -> MT5WebClient:
+def _make_client_with_symbols(make_build_client) -> MT5WebClient:
     """Create a client with a populated symbol cache."""
-    client = MT5WebClient()
-    client.transport.is_ready = True
+    client = make_build_client(ready=True)
 
     sym_eur = SymbolInfo(
         name="EURUSD",
@@ -183,7 +183,7 @@ async def test_load_symbols_builds_cache():
         },
     ]
     body = _build_gzip_symbols_body(symbols_data)
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_SYMBOLS_GZIP, code=0, body=body),
     )
     result = await client.load_symbols()
@@ -214,7 +214,7 @@ async def test_load_symbols_links_tick_history():
         },
     ]
     body = _build_gzip_symbols_body(symbols_data)
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_SYMBOLS_GZIP, code=0, body=body),
     )
     await client.load_symbols()
@@ -223,9 +223,9 @@ async def test_load_symbols_links_tick_history():
     assert client._tick_history_by_name["EURUSD"] is history_deque
 
 
-async def test_load_symbols_clears_previous_cache():
+async def test_load_symbols_clears_previous_cache(make_build_client):
     """load_symbols() clears old caches before rebuilding."""
-    client = _make_client_with_symbols()
+    client = _make_client_with_symbols(make_build_client)
     client._full_symbols["EURUSD"] = {"trade_symbol": "EURUSD"}
 
     symbols_data = [
@@ -241,7 +241,7 @@ async def test_load_symbols_clears_previous_cache():
         },
     ]
     body = _build_gzip_symbols_body(symbols_data)
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_SYMBOLS_GZIP, code=0, body=body),
     )
     result = await client.load_symbols()
@@ -255,9 +255,9 @@ async def test_load_symbols_clears_previous_cache():
 # ===========================================================================
 
 
-async def test_resolve_symbol_id_from_cache():
+async def test_resolve_symbol_id_from_cache(make_build_client):
     """_resolve_symbol_id returns id from cache without reload."""
-    client = _make_client_with_symbols()
+    client = _make_client_with_symbols(make_build_client)
     sid = await client._resolve_symbol_id("EURUSD")
     assert sid == 1
 
@@ -278,7 +278,7 @@ async def test_resolve_symbol_id_triggers_reload():
         },
     ]
     body = _build_gzip_symbols_body(symbols_data)
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_SYMBOLS_GZIP, code=0, body=body),
     )
     sid = await client._resolve_symbol_id("EURUSD")
@@ -290,7 +290,7 @@ async def test_resolve_symbol_id_returns_none_if_not_found():
     """_resolve_symbol_id returns None if symbol doesn't exist even after reload."""
     client = MT5WebClient()
     body = _build_gzip_symbols_body([])
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_SYMBOLS_GZIP, code=0, body=body),
     )
     sid = await client._resolve_symbol_id("NOSYMBOL")
@@ -318,7 +318,7 @@ async def test_get_symbols_gzip():
         },
     ]
     body = _build_gzip_symbols_body(symbols_data)
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_SYMBOLS_GZIP, code=0, body=body),
     )
     result = await client.get_symbols(use_gzip=True)
@@ -343,7 +343,7 @@ async def test_get_symbols_gzip_cmd34_trailing16_raw_passes():
     ]
     raw = _build_symbol_basic_body(symbols_data) + bytes(16)
     body = b"\x00\x00\x00\x00" + zlib.compress(raw)
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_SYMBOLS_GZIP, code=0, body=body),
     )
     result = await client.get_symbols(use_gzip=True)
@@ -367,7 +367,7 @@ async def test_get_symbols_non_gzip_cmd6_trailing16_passes():
         },
     ]
     body = _build_symbol_basic_body(symbols_data) + bytes(16)
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_SYMBOLS, code=0, body=body),
     )
     result = await client.get_symbols(use_gzip=False)
@@ -378,7 +378,7 @@ async def test_get_symbols_non_gzip_cmd6_trailing16_passes():
 async def test_get_symbols_gzip_empty_body():
     """get_symbols(use_gzip=True) returns empty list if body is too short."""
     client = MT5WebClient()
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_SYMBOLS_GZIP, code=0, body=b"\x00\x00"),
     )
     result = await client.get_symbols(use_gzip=True)
@@ -388,7 +388,7 @@ async def test_get_symbols_gzip_empty_body():
 async def test_get_symbols_gzip_none_body():
     """get_symbols(use_gzip=True) returns empty list if body is None/empty."""
     client = MT5WebClient()
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_SYMBOLS_GZIP, code=0, body=b""),
     )
     result = await client.get_symbols(use_gzip=True)
@@ -411,7 +411,7 @@ async def test_get_symbols_non_gzip():
         },
     ]
     body = _build_symbol_basic_body(symbols_data)
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_SYMBOLS, code=0, body=body),
     )
     result = await client.get_symbols(use_gzip=False)
@@ -424,9 +424,9 @@ async def test_get_symbols_non_gzip():
 # ===========================================================================
 
 
-async def test_symbols_total_from_cache():
+async def test_symbols_total_from_cache(make_build_client):
     """symbols_total returns cached count when cache is populated."""
-    client = _make_client_with_symbols()
+    client = _make_client_with_symbols(make_build_client)
     total = await client.symbols_total()
     assert total == 3
 
@@ -457,7 +457,7 @@ async def test_symbols_total_fetches_when_empty():
         },
     ]
     body = _build_gzip_symbols_body(symbols_data)
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_SYMBOLS_GZIP, code=0, body=body),
     )
     total = await client.symbols_total()
@@ -485,7 +485,7 @@ async def test_symbols_get_no_group_returns_all():
         },
     ]
     body = _build_gzip_symbols_body(symbols_data)
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_SYMBOLS_GZIP, code=0, body=body),
     )
     result = await client.symbols_get(group=None)
@@ -518,7 +518,7 @@ async def test_symbols_get_with_group_filters():
         },
     ]
     body = _build_gzip_symbols_body(symbols_data)
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_SYMBOLS_GZIP, code=0, body=body),
     )
     result = await client.symbols_get(group="EUR*")
@@ -547,7 +547,7 @@ def _full_symbol_body(name: str = "EURUSD", symbol_id: int = 42) -> bytes:
 async def test_get_full_symbol_info_empty_body():
     """A successful response without a count is malformed."""
     client = _full_symbol_client()
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_FULL_SYMBOLS, code=0, body=b""),
     )
     with pytest.raises(ProtocolError, match="missing its count"):
@@ -558,7 +558,7 @@ async def test_get_full_symbol_info_counted_records():
     """get_full_symbol_info parses counted records path."""
     client = _full_symbol_client()
     body = _full_symbol_body()
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_FULL_SYMBOLS, code=0, body=body),
     )
     result = await client.get_full_symbol_info("EURUSD")
@@ -572,7 +572,7 @@ async def test_get_full_symbol_info_rejects_unexpected_record_after_zero_count()
     """Do not parse a zero-count response as an uncounted record."""
     client = _full_symbol_client()
     body = struct.pack("<I", 0) + _full_symbol_body()[4:]
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_FULL_SYMBOLS, code=0, body=body),
     )
     with pytest.raises(ProtocolError, match="invalid full symbol response"):
@@ -584,7 +584,7 @@ async def test_get_full_symbol_info_fallback_too_short():
     client = _full_symbol_client()
     # Body with count=0 and not enough data for a full record
     body = struct.pack("<I", 0) + b"\x00" * 10
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_FULL_SYMBOLS, code=0, body=body),
     )
     with pytest.raises(ProtocolError, match="invalid full symbol response"):
@@ -596,7 +596,7 @@ async def test_get_full_symbol_info_exception_handling():
     client = _full_symbol_client()
     # Body with count=1 but truncated record data => will trigger struct.error
     body = struct.pack("<I", 1) + b"\x01\x02\x03"
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_FULL_SYMBOLS, code=0, body=body),
     )
     with pytest.raises(ProtocolError, match="invalid full symbol response"):
@@ -626,7 +626,7 @@ async def test_symbol_info_from_get_full():
     """symbol_info fetches full symbol info when not cached (lines 205-207)."""
     client = _full_symbol_client()
     body = _full_symbol_body()
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_FULL_SYMBOLS, code=0, body=body),
     )
     result = await client.symbol_info("EURUSD")
@@ -652,7 +652,7 @@ async def test_symbol_info_fallback_to_basic():
     client._symbols_by_id = {1: sym}
 
     # get_full_symbol_info will return None
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_FULL_SYMBOLS, code=0, body=struct.pack("<I", 0)),
     )
     result = await client.symbol_info("EURUSD")
@@ -668,7 +668,7 @@ async def test_symbol_info_not_found():
     """symbol_info returns None when symbol not found anywhere (lines 211-212)."""
     client = MT5WebClient()
     # Make get_full_symbol_info return None
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_FULL_SYMBOLS, code=0, body=b""),
     )
     # No symbols in cache, load_symbols also returns empty
@@ -683,7 +683,7 @@ async def test_symbol_info_not_found():
             return CommandResult(command=CMD_GET_FULL_SYMBOLS, code=0, body=struct.pack("<I", 0))
         return CommandResult(command=CMD_GET_SYMBOLS_GZIP, code=0, body=symbols_body)
 
-    client.transport.send_command = AsyncMock(side_effect=side_effect)
+    client.transport.send_command = mock_send(side_effect=side_effect)
     result = await client.symbol_info("NOSYMBOL")
     assert result is None
 
@@ -710,7 +710,7 @@ async def test_symbol_info_triggers_load_symbols():
             return CommandResult(command=CMD_GET_FULL_SYMBOLS, code=0, body=struct.pack("<I", 0))
         return CommandResult(command=CMD_GET_SYMBOLS_GZIP, code=0, body=symbols_body)
 
-    client.transport.send_command = AsyncMock(side_effect=side_effect)
+    client.transport.send_command = mock_send(side_effect=side_effect)
     result = await client.symbol_info("EURUSD")
     assert result is not None
     assert result["trade_symbol"] == "EURUSD"
@@ -721,10 +721,10 @@ async def test_symbol_info_triggers_load_symbols():
 # ===========================================================================
 
 
-async def test_symbol_select_enable():
+async def test_symbol_select_enable(make_build_client):
     """symbol_select(enable=True) subscribes to ticks (lines 231-235)."""
-    client = _make_client_with_symbols()
-    client.transport.send_command = AsyncMock(
+    client = _make_client_with_symbols(make_build_client)
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_SUBSCRIBE_TICKS, code=0, body=b""),
     )
     result = await client.symbol_select("EURUSD", enable=True)
@@ -732,13 +732,13 @@ async def test_symbol_select_enable():
     assert 1 in client._subscribed_ids
 
 
-async def test_symbol_select_disable():
+async def test_symbol_select_disable(make_build_client):
     """symbol_select(enable=False) unsubscribes and clears cache (lines 236-239)."""
-    client = _make_client_with_symbols()
+    client = _make_client_with_symbols(make_build_client)
     client._subscribed_ids = [1, 2]
     client._tick_cache_by_id[1] = {"bid": 1.1}
     client._tick_cache_by_name["EURUSD"] = {"bid": 1.1}
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_SUBSCRIBE_TICKS, code=0, body=b""),
     )
     result = await client.symbol_select("EURUSD", enable=False)
@@ -751,7 +751,7 @@ async def test_symbol_select_unknown_symbol():
     """symbol_select returns False for unknown symbol (line 233)."""
     client = MT5WebClient()
     symbols_body = _build_gzip_symbols_body([])
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_SYMBOLS_GZIP, code=0, body=symbols_body),
     )
     result = await client.symbol_select("NOSYMBOL")
@@ -767,7 +767,7 @@ async def test_get_symbol_groups():
     """get_symbol_groups returns parsed group names."""
     client = MT5WebClient()
     body = _build_symbol_group_body(["Forex", "Crypto", "Indices"])
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_SYMBOL_GROUPS, code=0, body=body),
     )
     groups = await client.get_symbol_groups()
@@ -780,7 +780,7 @@ async def test_get_symbol_groups():
 async def test_get_symbol_groups_empty():
     """get_symbol_groups returns [] on empty body (lines 248-249)."""
     client = MT5WebClient()
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_SYMBOL_GROUPS, code=0, body=b""),
     )
     groups = await client.get_symbol_groups()
@@ -790,7 +790,7 @@ async def test_get_symbol_groups_empty():
 async def test_get_symbol_groups_short_body():
     """get_symbol_groups returns [] on body shorter than 4 bytes."""
     client = MT5WebClient()
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_SYMBOL_GROUPS, code=0, body=b"\x01\x02"),
     )
     groups = await client.get_symbol_groups()
@@ -802,7 +802,7 @@ async def test_get_symbol_groups_truncated():
     client = MT5WebClient()
     # Count says 5 groups but body only has 1 group worth of data
     body = struct.pack("<I", 5) + encode_utf16le("Forex", 256)
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_SYMBOL_GROUPS, code=0, body=body),
     )
     groups = await client.get_symbol_groups()
@@ -823,7 +823,7 @@ async def test_get_spreads_with_symbol_ids():
             {"spread_id": 1, "flags": 0, "trade_symbol": "EURUSD", "param1": 0, "param2": 0, "spread_value": 1.5},
         ]
     )
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_SPREADS, code=0, body=body),
     )
     result = await client.get_spreads(symbol_ids=[1, 2])
@@ -840,7 +840,7 @@ async def test_get_spreads_without_symbol_ids():
     """get_spreads without symbol IDs sends counted-empty payload."""
     client = MT5WebClient()
     body = _build_spread_body([])
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_SPREADS, code=0, body=body),
     )
     result = await client.get_spreads(symbol_ids=None)
@@ -854,7 +854,7 @@ async def test_get_spreads_empty_list_sends_counted_empty_payload():
     """get_spreads([]) sends counted-empty payload struct.pack("<I", 0)."""
     client = MT5WebClient()
     body = _build_spread_body([])
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_SPREADS, code=0, body=body),
     )
     result = await client.get_spreads(symbol_ids=[])
@@ -874,7 +874,7 @@ async def test_get_spreads_explicit_id_empty_demo_shape_returns_empty():
     client = MT5WebClient()
     body = struct.pack("<II", 234, 0)
     assert body.hex() == "ea00000000000000"
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_SPREADS, code=0, body=body),
     )
     result = await client.get_spreads(symbol_ids=[234])
@@ -893,7 +893,7 @@ async def test_get_spreads_explicit_id_truncated_count_raises_protocol_error():
         )[4:]
     )
     assert len(body) == 92
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_SPREADS, code=0, body=body),
     )
     with pytest.raises(ProtocolError):
@@ -908,7 +908,7 @@ async def test_get_spreads_explicit_id_truncated_count_raises_protocol_error():
 async def test_subscribe_ticks_empty_list():
     """subscribe_ticks with empty list returns early (lines 281-283)."""
     client = MT5WebClient()
-    client.transport.send_command = AsyncMock()
+    client.transport.send_command = mock_send()
     await client.subscribe_ticks([])
     client.transport.send_command.assert_not_awaited()
 
@@ -918,10 +918,10 @@ async def test_subscribe_ticks_empty_list():
 # ===========================================================================
 
 
-async def test_subscribe_symbols_found():
+async def test_subscribe_symbols_found(make_build_client):
     """subscribe_symbols finds and subscribes known symbols (line 326, 329-330)."""
-    client = _make_client_with_symbols()
-    client.transport.send_command = AsyncMock(
+    client = _make_client_with_symbols(make_build_client)
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_SUBSCRIBE_TICKS, code=0, body=b""),
     )
     ids = await client.subscribe_symbols(["EURUSD", "GBPUSD"])
@@ -932,7 +932,7 @@ async def test_subscribe_symbols_found():
 async def test_subscribe_book():
     """subscribe_book subscribes to book updates."""
     client = MT5WebClient()
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_SUBSCRIBE_BOOK, code=0, body=b""),
     )
     await client.subscribe_book([1, 2])
@@ -945,7 +945,7 @@ async def test_subscribe_book_accumulates():
     """subscribe_book merges with existing subscriptions."""
     client = MT5WebClient()
     client._subscribed_book_ids = [1]
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_SUBSCRIBE_BOOK, code=0, body=b""),
     )
     await client.subscribe_book([2, 3])
@@ -957,10 +957,10 @@ async def test_subscribe_book_accumulates():
 # ===========================================================================
 
 
-async def test_subscribe_book_by_name():
+async def test_subscribe_book_by_name(make_build_client):
     """subscribe_book_by_name resolves names to IDs and subscribes (lines 362, 365-366)."""
-    client = _make_client_with_symbols()
-    client.transport.send_command = AsyncMock(
+    client = _make_client_with_symbols(make_build_client)
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_SUBSCRIBE_BOOK, code=0, body=b""),
     )
     ids = await client.subscribe_book_by_name(["EURUSD", "GBPUSD"])
@@ -969,9 +969,9 @@ async def test_subscribe_book_by_name():
     assert 2 in client._subscribed_book_ids
 
 
-async def test_subscribe_book_by_name_missing_raises():
+async def test_subscribe_book_by_name_missing_raises(make_build_client):
     """subscribe_book_by_name raises ValueError for missing symbols."""
-    client = _make_client_with_symbols()
+    client = _make_client_with_symbols(make_build_client)
     with pytest.raises((ValueError, KeyError), match="symbols not found in cache"):
         await client.subscribe_book_by_name(["EURUSD", "NOSYMBOL"])
 
@@ -985,7 +985,7 @@ async def test_unsubscribe_book_all():
     """unsubscribe_book removes all IDs, sends empty payload (line 375)."""
     client = MT5WebClient()
     client._subscribed_book_ids = [1]
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_SUBSCRIBE_BOOK, code=0, body=b""),
     )
     await client.unsubscribe_book([1])
@@ -996,7 +996,7 @@ async def test_unsubscribe_book_partial():
     """unsubscribe_book removes specific IDs, keeps remaining."""
     client = MT5WebClient()
     client._subscribed_book_ids = [1, 2, 3]
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_SUBSCRIBE_BOOK, code=0, body=b""),
     )
     await client.unsubscribe_book([2])
@@ -1011,7 +1011,7 @@ async def test_unsubscribe_book_clears_cache():
     client._subscribed_book_ids = [1, 2]
     client._book_cache_by_id[1] = {"symbol_id": 1, "symbol": "EURUSD"}
     client._book_cache_by_name["EURUSD"] = {"symbol_id": 1, "symbol": "EURUSD"}
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_SUBSCRIBE_BOOK, code=0, body=b""),
     )
     await client.unsubscribe_book([1])
@@ -1024,7 +1024,7 @@ async def test_unsubscribe_book_cache_entry_without_symbol():
     client = MT5WebClient()
     client._subscribed_book_ids = [1]
     client._book_cache_by_id[1] = {"symbol_id": 1}  # no "symbol" key
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_SUBSCRIBE_BOOK, code=0, body=b""),
     )
     await client.unsubscribe_book([1])
@@ -1036,10 +1036,10 @@ async def test_unsubscribe_book_cache_entry_without_symbol():
 # ===========================================================================
 
 
-async def test_market_book_add():
+async def test_market_book_add(make_build_client):
     """market_book_add subscribes by symbol name (lines 386-390)."""
-    client = _make_client_with_symbols()
-    client.transport.send_command = AsyncMock(
+    client = _make_client_with_symbols(make_build_client)
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_SUBSCRIBE_BOOK, code=0, body=b""),
     )
     result = await client.market_book_add("EURUSD")
@@ -1051,7 +1051,7 @@ async def test_market_book_add_unknown():
     """market_book_add returns False for unknown symbol (lines 387-388)."""
     client = MT5WebClient()
     symbols_body = _build_gzip_symbols_body([])
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_SYMBOLS_GZIP, code=0, body=symbols_body),
     )
     result = await client.market_book_add("NOSYMBOL")
@@ -1074,13 +1074,13 @@ def test_market_book_get_not_found():
     assert result is None
 
 
-async def test_market_book_release():
+async def test_market_book_release(make_build_client):
     """market_book_release unsubscribes and clears cache (lines 399-405)."""
-    client = _make_client_with_symbols()
+    client = _make_client_with_symbols(make_build_client)
     client._subscribed_book_ids = [1]
     client._book_cache_by_id[1] = {"symbol_id": 1, "symbol": "EURUSD"}
     client._book_cache_by_name["EURUSD"] = {"symbol_id": 1, "symbol": "EURUSD"}
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_SUBSCRIBE_BOOK, code=0, body=b""),
     )
     result = await client.market_book_release("EURUSD")
@@ -1093,7 +1093,7 @@ async def test_market_book_release_unknown():
     """market_book_release returns False for unknown symbol (lines 400-401)."""
     client = MT5WebClient()
     symbols_body = _build_gzip_symbols_body([])
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_SYMBOLS_GZIP, code=0, body=symbols_body),
     )
     result = await client.market_book_release("NOSYMBOL")
@@ -1105,10 +1105,10 @@ async def test_market_book_release_unknown():
 # ===========================================================================
 
 
-async def test_subscribe_symbols_batch():
+async def test_subscribe_symbols_batch(make_build_client):
     """subscribe_symbols_batch subscribes known symbols, skips unknown (lines 414-421)."""
-    client = _make_client_with_symbols()
-    client.transport.send_command = AsyncMock(
+    client = _make_client_with_symbols(make_build_client)
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_SUBSCRIBE_TICKS, code=0, body=b""),
     )
     ids = await client.subscribe_symbols_batch(["EURUSD", "NOSYMBOL", "GBPUSD"])
@@ -1117,10 +1117,10 @@ async def test_subscribe_symbols_batch():
     assert len(ids) == 2
 
 
-async def test_subscribe_symbols_batch_all_unknown():
+async def test_subscribe_symbols_batch_all_unknown(make_build_client):
     """subscribe_symbols_batch with all unknown symbols does not subscribe."""
-    client = _make_client_with_symbols()
-    client.transport.send_command = AsyncMock()
+    client = _make_client_with_symbols(make_build_client)
+    client.transport.send_command = mock_send()
     ids = await client.subscribe_symbols_batch(["NOSYMBOL1", "NOSYMBOL2"])
     assert ids == []
     client.transport.send_command.assert_not_awaited()
@@ -1172,7 +1172,7 @@ async def test_get_rates():
             },
         ]
     )
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_RATES, code=0, body=bars_body),
     )
     client.get_account = AsyncMock(return_value={"server_offset_time": 0})
@@ -1185,7 +1185,7 @@ async def test_get_rates():
 async def test_get_rates_period_mapping():
     """get_rates maps period minutes via PERIOD_MAP (line 445)."""
     client = MT5WebClient()
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_RATES, code=0, body=b""),
     )
     client.get_account = AsyncMock(return_value={"server_offset_time": 7200})
@@ -1203,7 +1203,7 @@ async def test_get_rates_raw():
     """get_rates_raw returns raw bytes (lines 459-467)."""
     client = MT5WebClient()
     raw_body = b"\x01\x02\x03\x04"
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_RATES, code=0, body=raw_body),
     )
     client.get_account = AsyncMock(return_value={"server_offset_time": 0})
@@ -1239,7 +1239,7 @@ async def test_copy_rates_from_normal():
             for i in range(10)
         ]
     )
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_RATES, code=0, body=bars_body),
     )
     client.get_account = AsyncMock(return_value={"server_offset_time": 0})
@@ -1269,7 +1269,7 @@ async def test_copy_rates_from_pos_zero_count():
 async def test_copy_rates_from_pos_empty_bars():
     """copy_rates_from_pos returns empty when server returns no bars (line 518)."""
     client = MT5WebClient()
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_RATES, code=0, body=b""),
     )
     client.get_account = AsyncMock(return_value={"server_offset_time": 0})
@@ -1286,7 +1286,7 @@ async def test_copy_rates_from_pos_normal():
             for i in range(20)
         ]
     )
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_RATES, code=0, body=bars_body),
     )
     client.get_account = AsyncMock(return_value={"server_offset_time": 0})
@@ -1306,9 +1306,9 @@ async def test_copy_ticks_from_zero_count():
     assert result == []
 
 
-async def test_copy_ticks_from_with_data():
+async def test_copy_ticks_from_with_data(make_build_client):
     """copy_ticks_from returns filtered tick history."""
-    client = _make_client_with_symbols()
+    client = _make_client_with_symbols(make_build_client)
     ticks = deque(
         [
             {
@@ -1338,9 +1338,9 @@ async def test_copy_ticks_from_with_data():
     assert len(result) == 2
 
 
-async def test_copy_ticks_range_empty():
+async def test_copy_ticks_range_empty(make_build_client):
     """copy_ticks_range returns empty when to < from (line 555)."""
-    client = _make_client_with_symbols()
+    client = _make_client_with_symbols(make_build_client)
     ticks = deque(
         [
             {
@@ -1361,9 +1361,9 @@ async def test_copy_ticks_range_empty():
     assert result == []
 
 
-async def test_copy_ticks_range_with_data():
+async def test_copy_ticks_range_with_data(make_build_client):
     """copy_ticks_range returns ticks within the time range."""
-    client = _make_client_with_symbols()
+    client = _make_client_with_symbols(make_build_client)
     ticks = deque(
         [
             {
@@ -1404,9 +1404,9 @@ async def test_copy_ticks_range_with_data():
 
 
 @pytest.mark.parametrize("kind", ["from", "range"])
-async def test_copy_ticks_cold_wait_returns_seeded(kind: str):
+async def test_copy_ticks_cold_wait_returns_seeded(make_build_client, kind: str):
     """Cold cache + wait_seconds subscribes once, returns seeded tick, never unsubscribes."""
-    client = _make_client_with_symbols()
+    client = _make_client_with_symbols(make_build_client)
     subscribe_calls: list[list[int]] = []
     unsubscribe_calls: list[list[int]] = []
 
@@ -1443,9 +1443,9 @@ async def test_copy_ticks_cold_wait_returns_seeded(kind: str):
 
 
 @pytest.mark.parametrize("kind", ["from", "range"])
-async def test_copy_ticks_cold_default_returns_empty_without_subscribe(kind: str):
+async def test_copy_ticks_cold_default_returns_empty_without_subscribe(make_build_client, kind: str):
     """Cold cache + default wait returns [] instantly without subscribing."""
-    client = _make_client_with_symbols()
+    client = _make_client_with_symbols(make_build_client)
     subscribe_calls: list[list[int]] = []
     unsubscribe_calls: list[list[int]] = []
 
@@ -1469,9 +1469,9 @@ async def test_copy_ticks_cold_default_returns_empty_without_subscribe(kind: str
     assert elapsed < 0.5
 
 
-async def test_copy_ticks_cold_wait_timeout_returns_empty():
+async def test_copy_ticks_cold_wait_timeout_returns_empty(make_build_client):
     """Cold cache + wait with no seed returns [] after the deadline, subscribing once."""
-    client = _make_client_with_symbols()
+    client = _make_client_with_symbols(make_build_client)
     subscribe_calls: list[list[int]] = []
     unsubscribe_calls: list[list[int]] = []
 
@@ -1493,9 +1493,9 @@ async def test_copy_ticks_cold_wait_timeout_returns_empty():
 
 
 @pytest.mark.parametrize("wait_seconds", [-1, float("inf")])
-async def test_copy_ticks_invalid_wait_seconds(wait_seconds: float):
+async def test_copy_ticks_invalid_wait_seconds(make_build_client, wait_seconds: float):
     """Invalid wait_seconds raises ValidationError from both copy_ticks methods."""
-    client = _make_client_with_symbols()
+    client = _make_client_with_symbols(make_build_client)
     with pytest.raises(ValidationError):
         await client.copy_ticks_from("EURUSD", 100, 10, wait_seconds=wait_seconds)
     with pytest.raises(ValidationError):
@@ -1507,18 +1507,18 @@ async def test_copy_ticks_invalid_wait_seconds(wait_seconds: float):
 # ===========================================================================
 
 
-async def test_get_tick_history_by_name():
+async def test_get_tick_history_by_name(make_build_client):
     """_get_tick_history returns history from name cache."""
-    client = _make_client_with_symbols()
+    client = _make_client_with_symbols(make_build_client)
     ticks = deque([{"bid": 1.1}])
     client._tick_history_by_name["EURUSD"] = ticks
     result = await client._get_tick_history("EURUSD")
     assert len(result) == 1
 
 
-async def test_get_tick_history_by_id_fallback():
+async def test_get_tick_history_by_id_fallback(make_build_client):
     """_get_tick_history falls back to id cache (lines 567-573)."""
-    client = _make_client_with_symbols()
+    client = _make_client_with_symbols(make_build_client)
     ticks = deque([{"bid": 1.2}])
     client._tick_history_by_id[1] = ticks
     # Not in _tick_history_by_name
@@ -1528,9 +1528,9 @@ async def test_get_tick_history_by_id_fallback():
     assert "EURUSD" in client._tick_history_by_name
 
 
-async def test_get_tick_history_not_found():
+async def test_get_tick_history_not_found(make_build_client):
     """_get_tick_history returns empty list for unknown symbol (lines 568-569, 574)."""
-    client = _make_client_with_symbols()
+    client = _make_client_with_symbols(make_build_client)
     result = await client._get_tick_history("EURUSD")
     assert result == []
 
@@ -1539,16 +1539,16 @@ async def test_get_tick_history_unknown_symbol():
     """_get_tick_history returns empty for totally unknown symbol (line 569)."""
     client = MT5WebClient()
     symbols_body = _build_gzip_symbols_body([])
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_SYMBOLS_GZIP, code=0, body=symbols_body),
     )
     result = await client._get_tick_history("NOSYMBOL")
     assert result == []
 
 
-async def test_get_tick_history_id_exists_no_history():
+async def test_get_tick_history_id_exists_no_history(make_build_client):
     """_get_tick_history returns empty when symbol exists but no history by id (line 574)."""
-    client = _make_client_with_symbols()
+    client = _make_client_with_symbols(make_build_client)
     # Symbol exists in _symbols but no tick_history_by_id
     result = await client._get_tick_history("EURUSD")
     assert result == []
@@ -1559,9 +1559,9 @@ async def test_get_tick_history_id_exists_no_history():
 # ===========================================================================
 
 
-async def test_resolve_conversion_rates_empty_source():
+async def test_resolve_conversion_rates_empty_source(make_build_client):
     """_resolve_conversion_rates returns None for empty source (line 585)."""
-    client = _make_client_with_symbols()
+    client = _make_client_with_symbols(make_build_client)
     result = await client._resolve_conversion_rates(
         source="",
         target="USD",
@@ -1571,9 +1571,9 @@ async def test_resolve_conversion_rates_empty_source():
     assert result is None
 
 
-async def test_resolve_conversion_rates_empty_target():
+async def test_resolve_conversion_rates_empty_target(make_build_client):
     """_resolve_conversion_rates returns None for empty target."""
-    client = _make_client_with_symbols()
+    client = _make_client_with_symbols(make_build_client)
     result = await client._resolve_conversion_rates(
         source="EUR",
         target="",
@@ -1583,9 +1583,9 @@ async def test_resolve_conversion_rates_empty_target():
     assert result is None
 
 
-async def test_resolve_conversion_rates_same_currency():
+async def test_resolve_conversion_rates_same_currency(make_build_client):
     """_resolve_conversion_rates returns (1,1) for same currency (line 587)."""
-    client = _make_client_with_symbols()
+    client = _make_client_with_symbols(make_build_client)
     result = await client._resolve_conversion_rates(
         source="USD",
         target="USD",
@@ -1595,9 +1595,9 @@ async def test_resolve_conversion_rates_same_currency():
     assert result == (1.0, 1.0)
 
 
-async def test_resolve_conversion_rates_direct():
+async def test_resolve_conversion_rates_direct(make_build_client):
     """_resolve_conversion_rates resolves directly when pair exists."""
-    client = _make_client_with_symbols()
+    client = _make_client_with_symbols(make_build_client)
     # Place a tick in cache for EURUSD
     client._tick_cache_by_name["EURUSD"] = {"bid": 1.10, "ask": 1.11}
     result = await client._resolve_conversion_rates(
@@ -1612,9 +1612,9 @@ async def test_resolve_conversion_rates_direct():
     assert sell > 0
 
 
-async def test_resolve_conversion_rates_usd_intermediary():
+async def test_resolve_conversion_rates_usd_intermediary(make_build_client):
     """_resolve_conversion_rates uses USD intermediary when direct fails (lines 604-634)."""
-    client = _make_client_with_symbols()
+    client = _make_client_with_symbols(make_build_client)
     # Add EURGBP symbol for conversion
     sym_eurgbp = SymbolInfo(name="EURGBP", symbol_id=10, digits=5)
     client._symbols["EURGBP"] = sym_eurgbp
@@ -1646,7 +1646,7 @@ async def test_resolve_conversion_rates_fails_completely():
     client = MT5WebClient()
     # No symbols, no ticks
     symbols_body = _build_gzip_symbols_body([])
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_SYMBOLS_GZIP, code=0, body=symbols_body),
     )
     result = await client._resolve_conversion_rates(
@@ -1658,9 +1658,9 @@ async def test_resolve_conversion_rates_fails_completely():
     assert result is None
 
 
-async def test_resolve_conversion_rates_direct_subscribe_cold_once():
+async def test_resolve_conversion_rates_direct_subscribe_cold_once(make_build_client):
     """Cold direct pair subscribes once; second call is warm with no new subscribe."""
-    client = _make_client_with_symbols()
+    client = _make_client_with_symbols(make_build_client)
     subscribe_calls: list[list[int]] = []
 
     async def fake_subscribe(symbol_ids: list[int]) -> None:
@@ -1687,9 +1687,9 @@ async def test_resolve_conversion_rates_direct_subscribe_cold_once():
     assert subscribe_calls == [[1]]
 
 
-async def test_resolve_conversion_rates_direct_subscribe_warm_none():
+async def test_resolve_conversion_rates_direct_subscribe_warm_none(make_build_client):
     """Warm direct cache resolves without subscribing."""
-    client = _make_client_with_symbols()
+    client = _make_client_with_symbols(make_build_client)
     client._tick_cache_by_name["EURUSD"] = {"bid": 1.10, "ask": 1.11}
     subscribe_calls: list[list[int]] = []
 
@@ -1707,9 +1707,9 @@ async def test_resolve_conversion_rates_direct_subscribe_warm_none():
     assert subscribe_calls == []
 
 
-async def test_resolve_conversion_rates_direct_subscribe_already_subscribed_fast_path():
+async def test_resolve_conversion_rates_direct_subscribe_already_subscribed_fast_path(make_build_client):
     """Already-subscribed cold direct pair returns None fast without subscribing or waiting."""
-    client = _make_client_with_symbols()
+    client = _make_client_with_symbols(make_build_client)
     client._subscribed_ids = [1]
     subscribe_calls: list[list[int]] = []
 
@@ -1730,9 +1730,9 @@ async def test_resolve_conversion_rates_direct_subscribe_already_subscribed_fast
     assert elapsed < 0.5
 
 
-async def test_resolve_conversion_rates_direct_subscribe_failure_degrades():
+async def test_resolve_conversion_rates_direct_subscribe_failure_degrades(make_build_client):
     """Subscribe failure (ProtocolError, a ValueError) degrades to None without propagating."""
-    client = _make_client_with_symbols()
+    client = _make_client_with_symbols(make_build_client)
     subscribe_calls: list[list[int]] = []
 
     async def fake_subscribe(symbol_ids: list[int]) -> None:
@@ -1755,9 +1755,9 @@ async def test_resolve_conversion_rates_direct_subscribe_failure_degrades():
 # ===========================================================================
 
 
-async def test_resolve_side_rate_direct():
+async def test_resolve_side_rate_direct(make_build_client):
     """_resolve_side_rate resolves direct pair (lines 647-654)."""
-    client = _make_client_with_symbols()
+    client = _make_client_with_symbols(make_build_client)
     client._tick_cache_by_name["EURUSD"] = {"bid": 1.10, "ask": 1.11}
     rate = await client._resolve_side_rate(
         "EUR",
@@ -1769,9 +1769,9 @@ async def test_resolve_side_rate_direct():
     assert rate == 1.11  # ask when direct
 
 
-async def test_resolve_side_rate_direct_bid():
+async def test_resolve_side_rate_direct_bid(make_build_client):
     """_resolve_side_rate returns bid when prefer_ask_when_direct=False."""
-    client = _make_client_with_symbols()
+    client = _make_client_with_symbols(make_build_client)
     client._tick_cache_by_name["EURUSD"] = {"bid": 1.10, "ask": 1.11}
     rate = await client._resolve_side_rate(
         "EUR",
@@ -1783,9 +1783,9 @@ async def test_resolve_side_rate_direct_bid():
     assert rate == 1.10  # bid when not prefer_ask
 
 
-async def test_resolve_side_rate_inverse():
+async def test_resolve_side_rate_inverse(make_build_client):
     """_resolve_side_rate resolves inverse pair (lines 655-667)."""
-    client = _make_client_with_symbols()
+    client = _make_client_with_symbols(make_build_client)
     client._tick_cache_by_name["USDJPY"] = {"bid": 150.0, "ask": 150.5}
     # Looking for JPY -> USD: inverse of USDJPY
     rate = await client._resolve_side_rate(
@@ -1803,7 +1803,7 @@ async def test_resolve_side_rate_not_found():
     """_resolve_side_rate returns 0 when no conversion found (line 667)."""
     client = MT5WebClient()
     symbols_body = _build_gzip_symbols_body([])
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_SYMBOLS_GZIP, code=0, body=symbols_body),
     )
     rate = await client._resolve_side_rate(
@@ -1821,30 +1821,30 @@ async def test_resolve_side_rate_not_found():
 # ===========================================================================
 
 
-async def test_find_conversion_symbol_name_empty_base():
+async def test_find_conversion_symbol_name_empty_base(make_build_client):
     """_find_conversion_symbol_name returns None for empty base (line 671)."""
-    client = _make_client_with_symbols()
+    client = _make_client_with_symbols(make_build_client)
     result = await client._find_conversion_symbol_name("", "USD")
     assert result is None
 
 
-async def test_find_conversion_symbol_name_empty_quote():
+async def test_find_conversion_symbol_name_empty_quote(make_build_client):
     """_find_conversion_symbol_name returns None for empty quote."""
-    client = _make_client_with_symbols()
+    client = _make_client_with_symbols(make_build_client)
     result = await client._find_conversion_symbol_name("EUR", "")
     assert result is None
 
 
-async def test_find_conversion_symbol_name_direct_match():
+async def test_find_conversion_symbol_name_direct_match(make_build_client):
     """_find_conversion_symbol_name finds direct concatenation match."""
-    client = _make_client_with_symbols()
+    client = _make_client_with_symbols(make_build_client)
     result = await client._find_conversion_symbol_name("EUR", "USD")
     assert result == "EURUSD"
 
 
-async def test_find_conversion_symbol_name_fuzzy_match():
+async def test_find_conversion_symbol_name_fuzzy_match(make_build_client):
     """_find_conversion_symbol_name finds fuzzy match (line 686)."""
-    client = _make_client_with_symbols()
+    client = _make_client_with_symbols(make_build_client)
     # Add a symbol with prefix/suffix matching but not direct concat
     sym = SymbolInfo(name="EUR.USD", symbol_id=99, digits=5)
     client._symbols["EUR.USD"] = sym
@@ -1880,7 +1880,7 @@ async def test_find_conversion_symbol_name_loads_symbols():
         },
     ]
     symbols_body = _build_gzip_symbols_body(symbols_data)
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_SYMBOLS_GZIP, code=0, body=symbols_body),
     )
     result = await client._find_conversion_symbol_name("EUR", "USD")
@@ -1890,16 +1890,16 @@ async def test_find_conversion_symbol_name_loads_symbols():
 async def test_find_conversion_symbol_name_load_fails():
     """_find_conversion_symbol_name returns None when load_symbols fails (lines 675-677)."""
     client = MT5WebClient()
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         side_effect=RuntimeError("connection lost"),
     )
     result = await client._find_conversion_symbol_name("EUR", "USD")
     assert result is None
 
 
-async def test_find_conversion_symbol_name_no_match():
+async def test_find_conversion_symbol_name_no_match(make_build_client):
     """_find_conversion_symbol_name returns None when no match found."""
-    client = _make_client_with_symbols()
+    client = _make_client_with_symbols(make_build_client)
     result = await client._find_conversion_symbol_name("XXX", "YYY")
     assert result is None
 
@@ -1909,9 +1909,9 @@ async def test_find_conversion_symbol_name_no_match():
 # ===========================================================================
 
 
-def test_get_conversion_prices_from_tick_cache():
+def test_get_conversion_prices_from_tick_cache(make_build_client):
     """_get_conversion_prices extracts bid/ask from tick cache."""
-    client = _make_client_with_symbols()
+    client = _make_client_with_symbols(make_build_client)
     client._tick_cache_by_name["EURUSD"] = {"bid": 1.10, "ask": 1.11}
     result = client._get_conversion_prices(
         "EURUSD",
@@ -1921,9 +1921,9 @@ def test_get_conversion_prices_from_tick_cache():
     assert result == (1.10, 1.11)
 
 
-def test_get_conversion_prices_fallback_rate():
+def test_get_conversion_prices_fallback_rate(make_build_client):
     """_get_conversion_prices uses fallback_rate when tick has zero prices (lines 704, 706)."""
-    client = _make_client_with_symbols()
+    client = _make_client_with_symbols(make_build_client)
     client._tick_cache_by_name["EURUSD"] = {"bid": 0.0, "ask": 0.0}
     result = client._get_conversion_prices(
         "EURUSD",
@@ -1933,9 +1933,9 @@ def test_get_conversion_prices_fallback_rate():
     assert result == (1.15, 1.15)
 
 
-def test_get_conversion_prices_bid_zero_uses_ask():
+def test_get_conversion_prices_bid_zero_uses_ask(make_build_client):
     """_get_conversion_prices uses ask for bid when bid is zero (line 708)."""
-    client = _make_client_with_symbols()
+    client = _make_client_with_symbols(make_build_client)
     client._tick_cache_by_name["EURUSD"] = {"bid": 0.0, "ask": 1.11}
     result = client._get_conversion_prices(
         "EURUSD",
@@ -1945,9 +1945,9 @@ def test_get_conversion_prices_bid_zero_uses_ask():
     assert result == (1.11, 1.11)
 
 
-def test_get_conversion_prices_ask_zero_uses_bid():
+def test_get_conversion_prices_ask_zero_uses_bid(make_build_client):
     """_get_conversion_prices uses bid for ask when ask is zero (line 710)."""
-    client = _make_client_with_symbols()
+    client = _make_client_with_symbols(make_build_client)
     client._tick_cache_by_name["EURUSD"] = {"bid": 1.10, "ask": 0.0}
     result = client._get_conversion_prices(
         "EURUSD",
@@ -1957,9 +1957,9 @@ def test_get_conversion_prices_ask_zero_uses_bid():
     assert result == (1.10, 1.10)
 
 
-def test_get_conversion_prices_no_tick():
+def test_get_conversion_prices_no_tick(make_build_client):
     """_get_conversion_prices returns None when no tick and no fallback (line 713)."""
-    client = _make_client_with_symbols()
+    client = _make_client_with_symbols(make_build_client)
     result = client._get_conversion_prices(
         "EURUSD",
         current_symbol="GBPUSD",
@@ -1968,9 +1968,9 @@ def test_get_conversion_prices_no_tick():
     assert result is None
 
 
-def test_get_conversion_prices_both_zero_no_fallback():
+def test_get_conversion_prices_both_zero_no_fallback(make_build_client):
     """_get_conversion_prices returns None when both prices are zero and no fallback."""
-    client = _make_client_with_symbols()
+    client = _make_client_with_symbols(make_build_client)
     client._tick_cache_by_name["EURUSD"] = {"bid": 0.0, "ask": 0.0}
     result = client._get_conversion_prices(
         "EURUSD",
@@ -2540,7 +2540,7 @@ def _decode_rates_window(payload: bytes) -> tuple[int, int]:
 
 def _make_offset_client(offset: int) -> MT5WebClient:
     client = MT5WebClient()
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_RATES, code=0, body=b""),
     )
     client.get_account = AsyncMock(return_value={"server_offset_time": offset})

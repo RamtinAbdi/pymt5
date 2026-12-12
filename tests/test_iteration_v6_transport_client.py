@@ -447,12 +447,14 @@ async def test_close_cancellation_cleans_flags_and_does_not_reconnect() -> None:
     assert client._login_kwargs is None
 
 
-async def test_normal_eof_drives_client_auto_reconnect() -> None:
-    client = MT5WebClient(auto_reconnect=True, max_reconnect_attempts=1, reconnect_delay=0)
+async def test_normal_eof_drives_client_auto_reconnect(make_build_client) -> None:
+    client = make_build_client(ready=True)
+    client._auto_reconnect = True
+    client._max_reconnect_attempts = 1
+    client._reconnect_delay = 0
     client._login_kwargs = {"login": 1, "password": "secret"}
     client.login = AsyncMock(return_value=("token", 1))  # type: ignore[method-assign]
     client.transport.ws = FakeWebSocket(messages=[])
-    client.transport.is_ready = True
     replacement = await _make_reconnect_transport()
 
     with patch("pymt5.client.MT5WebSocketTransport", return_value=replacement):

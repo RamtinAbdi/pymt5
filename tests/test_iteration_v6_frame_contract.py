@@ -13,8 +13,8 @@ from pymt5.schemas import TICK_SCHEMA
 from pymt5.types import SymbolInfo
 
 
-async def test_cmd4_query_response_and_no_pending_frame_reach_callbacks() -> None:
-    client = MT5WebClient()
+async def test_cmd4_query_response_and_no_pending_frame_reach_callbacks(make_build_client) -> None:
+    client = make_build_client(ready=True)
     socket = AsyncMock()
     sent = asyncio.Event()
 
@@ -23,7 +23,6 @@ async def test_cmd4_query_response_and_no_pending_frame_reach_callbacks() -> Non
 
     socket.send.side_effect = send
     client.transport.ws = socket
-    client.transport.is_ready = True
     positions = []
     orders = []
     combined = []

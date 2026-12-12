@@ -9,40 +9,18 @@ import struct
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from conftest import FakeWebSocket
+from conftest import FakeWebSocket, build_encrypted_response, make_bootstrap_response_body
 
 from pymt5._order_manager import OrderManager, OrderState, PositionSummary, TrackedOrder
 from pymt5._pool import MT5ConnectionPool, PoolAccount
-from pymt5.constants import CMD_BOOTSTRAP, DEFAULT_TOKEN_LENGTH, PROP_TIME, PROP_U32
-from pymt5.crypto import AESCipher, initial_cipher
-from pymt5.protocol import SeriesCodec, pack_outer
+from pymt5.constants import CMD_BOOTSTRAP, PROP_TIME, PROP_U32
+from pymt5.crypto import initial_cipher
+from pymt5.protocol import SeriesCodec
 from pymt5.transport import MT5WebSocketTransport
 
 # ============================================================================
 # Helpers (shared with test_transport_lifecycle.py)
 # ============================================================================
-
-
-def _make_bootstrap_response_body(
-    code: int = 0,
-    token: bytes | None = None,
-    key: bytes | None = None,
-    prefix: bytes | None = None,
-) -> bytes:
-    """Build a valid bootstrap response body.
-
-    Layout: 2-byte prefix + 64-byte token + AES key (>= 16 bytes).
-    """
-    pfx = prefix or bytes(2)
-    tok = token or (b"\xab" * DEFAULT_TOKEN_LENGTH)
-    k = key or (b"\xcd" * 16)
-    return pfx + tok + k
-
-
-def _build_encrypted_response(cipher: AESCipher, command: int, code: int, body: bytes) -> bytes:
-    inner = b"\x00\x00" + struct.pack("<H", command) + bytes([code]) + body
-    encrypted = cipher.encrypt(inner)
-    return pack_outer(encrypted)
 
 
 # ============================================================================
@@ -65,9 +43,9 @@ class TestServerBuildTransport:
         """If the 2-byte prefix of bootstrap body is non-zero, it is extracted."""
         build_number = 5687
         prefix = struct.pack("<H", build_number)
-        bootstrap_body = _make_bootstrap_response_body(prefix=prefix)
+        bootstrap_body = make_bootstrap_response_body(prefix=prefix)
         init_cipher = initial_cipher()
-        response = _build_encrypted_response(init_cipher, CMD_BOOTSTRAP, code=0, body=bootstrap_body)
+        response = build_encrypted_response(init_cipher, CMD_BOOTSTRAP, code=0, body=bootstrap_body)
 
         mock_ws = FakeWebSocket(messages=[response], block_when_empty=True)
         t = MT5WebSocketTransport(uri="wss://example.com", timeout=5.0)
@@ -80,9 +58,9 @@ class TestServerBuildTransport:
 
     async def test_connect_server_build_zero_prefix(self):
         """When the prefix is 0x0000, server_build is 0."""
-        bootstrap_body = _make_bootstrap_response_body(prefix=b"\x00\x00")
+        bootstrap_body = make_bootstrap_response_body(prefix=b"\x00\x00")
         init_cipher = initial_cipher()
-        response = _build_encrypted_response(init_cipher, CMD_BOOTSTRAP, code=0, body=bootstrap_body)
+        response = build_encrypted_response(init_cipher, CMD_BOOTSTRAP, code=0, body=bootstrap_body)
 
         mock_ws = FakeWebSocket(messages=[response], block_when_empty=True)
         t = MT5WebSocketTransport(uri="wss://example.com", timeout=5.0)
@@ -116,9 +94,9 @@ class TestServerBuildClient:
 
         build_number = 5687
         prefix = struct.pack("<H", build_number)
-        bootstrap_body = _make_bootstrap_response_body(prefix=prefix)
+        bootstrap_body = make_bootstrap_response_body(prefix=prefix)
         init_cipher = initial_cipher()
-        response = _build_encrypted_response(init_cipher, CMD_BOOTSTRAP, code=0, body=bootstrap_body)
+        response = build_encrypted_response(init_cipher, CMD_BOOTSTRAP, code=0, body=bootstrap_body)
 
         mock_ws = FakeWebSocket(messages=[response], block_when_empty=True)
         client = MT5WebClient(uri="wss://example.com", timeout=5.0)
@@ -133,9 +111,9 @@ class TestServerBuildClient:
         """When server_build is 0, connect() logs without build info."""
         from pymt5.client import MT5WebClient
 
-        bootstrap_body = _make_bootstrap_response_body(prefix=b"\x00\x00")
+        bootstrap_body = make_bootstrap_response_body(prefix=b"\x00\x00")
         init_cipher = initial_cipher()
-        response = _build_encrypted_response(init_cipher, CMD_BOOTSTRAP, code=0, body=bootstrap_body)
+        response = build_encrypted_response(init_cipher, CMD_BOOTSTRAP, code=0, body=bootstrap_body)
 
         mock_ws = FakeWebSocket(messages=[response], block_when_empty=True)
         client = MT5WebClient(uri="wss://example.com", timeout=5.0)

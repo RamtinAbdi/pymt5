@@ -18,6 +18,7 @@ import struct
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from conftest import mock_send
 
 from pymt5._market_data import _MarketDataMixin
 from pymt5._parsers import (
@@ -193,7 +194,7 @@ async def _dispatch_and_drain(client: MT5WebClient, frame: ResponseFrame) -> Non
 async def test_subscribe_book_nonzero_code_raises_and_preserves_state() -> None:
     client = MT5WebClient()
     client._subscribed_book_ids = [10]
-    client.transport.send_command = AsyncMock(return_value=_book_response(code=2))
+    client.transport.send_command = mock_send(return_value=_book_response(code=2))
 
     with pytest.raises(ProtocolError, match=r"subscribe_book failed with code=2"):
         await client.subscribe_book([20])
@@ -214,7 +215,7 @@ async def test_subscribe_book_concurrent_calls_serialize_and_merge() -> None:
             await release.wait()
         return _book_response(code=0)
 
-    client.transport.send_command = AsyncMock(side_effect=send)
+    client.transport.send_command = mock_send(side_effect=send)
     first = asyncio.create_task(client.subscribe_book([1]))
     await entered.wait()
     second = asyncio.create_task(client.subscribe_book([2]))
@@ -253,7 +254,7 @@ async def test_unsubscribe_book_nonzero_code_raises_and_preserves_ids_and_cache(
         "EURUSD": client._book_cache_by_id[1],
         "GBPUSD": client._book_cache_by_id[2],
     }
-    client.transport.send_command = AsyncMock(return_value=_book_response(code=5))
+    client.transport.send_command = mock_send(return_value=_book_response(code=5))
 
     with pytest.raises(ProtocolError, match=r"unsubscribe_book failed with code=5"):
         await client.unsubscribe_book([1])
@@ -274,7 +275,7 @@ async def test_unsubscribe_book_success_evicts_only_removed_symbols() -> None:
         "EURUSD": client._book_cache_by_id[1],
         "GBPUSD": client._book_cache_by_id[2],
     }
-    client.transport.send_command = AsyncMock(return_value=_book_response(code=0))
+    client.transport.send_command = mock_send(return_value=_book_response(code=0))
 
     await client.unsubscribe_book([1])
 
@@ -297,7 +298,7 @@ async def test_unsubscribe_book_serializes_with_subscribe_book() -> None:
             await release.wait()
         return _book_response(code=0)
 
-    client.transport.send_command = AsyncMock(side_effect=send)
+    client.transport.send_command = mock_send(side_effect=send)
     sub_task = asyncio.create_task(client.subscribe_book([2]))
     await entered.wait()
     unsub_task = asyncio.create_task(client.unsubscribe_book([1]))
@@ -805,7 +806,7 @@ async def test_invalidate_symbol_cache_clears_full_symbols_and_forces_refetch() 
     assert client._full_symbols == {}
     assert client._full_symbols_loaded_at == {}
 
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_FULL_SYMBOLS, code=0, body=struct.pack("<I", 0))
     )
     info = await client.symbol_info("EURUSD")
@@ -816,7 +817,7 @@ async def test_invalidate_symbol_cache_clears_full_symbols_and_forces_refetch() 
 
 async def test_get_symbols_gzip_corrupted_raises_protocol_error() -> None:
     client = MT5WebClient()
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(
             command=CMD_GET_SYMBOLS_GZIP,
             code=0,
@@ -830,7 +831,7 @@ async def test_get_symbols_gzip_corrupted_raises_protocol_error() -> None:
 
 async def test_get_symbol_groups_nonzero_code_raises_protocol_error() -> None:
     client = MT5WebClient()
-    client.transport.send_command = AsyncMock(
+    client.transport.send_command = mock_send(
         return_value=CommandResult(command=CMD_GET_SYMBOL_GROUPS, code=4, body=b"")
     )
 
@@ -840,7 +841,7 @@ async def test_get_symbol_groups_nonzero_code_raises_protocol_error() -> None:
 
 async def test_get_spreads_nonzero_code_raises_protocol_error() -> None:
     client = MT5WebClient()
-    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_GET_SPREADS, code=7, body=b""))
+    client.transport.send_command = mock_send(return_value=CommandResult(command=CMD_GET_SPREADS, code=7, body=b""))
 
     with pytest.raises(ProtocolError, match=r"spreads command 20 failed: code=7") as exc_info:
         await client.get_spreads([1, 2])
@@ -849,7 +850,7 @@ async def test_get_spreads_nonzero_code_raises_protocol_error() -> None:
 
 async def test_get_spreads_empty_form_nonzero_code_includes_hint() -> None:
     client = MT5WebClient()
-    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_GET_SPREADS, code=1, body=b""))
+    client.transport.send_command = mock_send(return_value=CommandResult(command=CMD_GET_SPREADS, code=1, body=b""))
 
     with pytest.raises(ProtocolError, match=r"spreads command 20 failed: code=1") as exc_info:
         await client.get_spreads(None)

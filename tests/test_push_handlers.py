@@ -9,6 +9,7 @@ import struct
 from unittest.mock import MagicMock, patch
 
 import pytest
+from conftest import build_account_body, build_book_body, build_tick_body, serialize_record
 
 import pymt5._push_handlers as _push_handlers
 from pymt5._push_handlers import _parse_trade_result_payload, _PushHandlersMixin
@@ -25,15 +26,10 @@ from pymt5.constants import (
     CMD_TRADE_UPDATE_PUSH,
     PROP_F32,
     PROP_F64,
-    PROP_I32,
-    PROP_I64,
-    PROP_U16,
-    PROP_U32,
 )
 from pymt5.events import TradeResultEvent
 from pymt5.protocol import SeriesCodec, get_series_size
 from pymt5.schemas import (
-    ACCOUNT_WEB_MAIN_SCHEMA,
     DEAL_FIELD_NAMES,
     DEAL_SCHEMA,
     ORDER_FIELD_NAMES,
@@ -83,32 +79,6 @@ class _TradeWaitClient(_PushHandlersMixin, _TradingMixin):
 # ---------------------------------------------------------------------------
 
 
-def _build_tick_body(
-    symbol_id: int = 1,
-    tick_time: int = 1700000000,
-    fields: int = 0,
-    bid: float = 1.1000,
-    ask: float = 1.1002,
-    last: float = 0.0,
-    tick_volume: int = 10,
-    time_ms_delta: int = 500,
-    flags: int = 0,
-) -> bytes:
-    """Serialize a single tick record into binary bytes."""
-    field_specs = [
-        {"propType": PROP_U32, "propValue": symbol_id},
-        {"propType": PROP_I32, "propValue": tick_time},
-        {"propType": PROP_U32, "propValue": fields},
-        {"propType": PROP_F64, "propValue": bid},
-        {"propType": PROP_F64, "propValue": ask},
-        {"propType": PROP_F64, "propValue": last},
-        {"propType": PROP_I64, "propValue": tick_volume},
-        {"propType": PROP_U32, "propValue": time_ms_delta},
-        {"propType": PROP_U16, "propValue": flags},
-    ]
-    return SeriesCodec.serialize(field_specs)
-
-
 def _build_position_body(count: int = 1) -> bytes:
     """Create a counted position payload (count header + N zero-filled records)."""
     pos_size = get_series_size(POSITION_SCHEMA)
@@ -129,62 +99,6 @@ def _build_positions_and_orders(pos_count: int = 1, order_count: int = 1) -> byt
     Includes the live trailer of 12 zero bytes per position.
     """
     return _build_position_body(pos_count) + _build_order_body(order_count) + b"\x00" * (12 * pos_count)
-
-
-def _build_book_body(
-    symbol_id: int = 42,
-    bid_count: int = 1,
-    ask_count: int = 1,
-    bid_price: float = 1.10,
-    bid_volume: int = 100,
-    ask_price: float = 1.11,
-    ask_volume: int = 200,
-) -> bytes:
-    """Build a book push body with count header, book header, and levels."""
-    # Count of symbol groups in this push
-    count_header = struct.pack("<I", 1)
-
-    # Book header for one symbol
-    header_fields = [
-        {"propType": PROP_U32, "propValue": symbol_id},
-        {"propType": PROP_I32, "propValue": 0},
-        {"propType": PROP_I32, "propValue": 0},
-        {"propType": PROP_U32, "propValue": bid_count},
-        {"propType": PROP_U32, "propValue": ask_count},
-        {"propType": PROP_U16, "propValue": 0},
-    ]
-    header_data = SeriesCodec.serialize(header_fields)
-
-    # Bid level
-    bid_level = SeriesCodec.serialize(
-        [
-            {"propType": PROP_F64, "propValue": bid_price},
-            {"propType": PROP_I64, "propValue": bid_volume},
-        ]
-    )
-
-    # Ask level
-    ask_level = SeriesCodec.serialize(
-        [
-            {"propType": PROP_F64, "propValue": ask_price},
-            {"propType": PROP_I64, "propValue": ask_volume},
-        ]
-    )
-
-    return count_header + header_data + bid_level + ask_level
-
-
-def _build_account_body() -> bytes:
-    """Build a minimal valid account response body matching ACCOUNT_WEB_MAIN_SCHEMA."""
-    schema_with_values = []
-    for field in ACCOUNT_WEB_MAIN_SCHEMA:
-        prop_type = field["propType"]
-        entry = dict(field)
-        entry["propValue"] = 0
-        if prop_type == PROP_F64:
-            entry["propValue"] = 0.0
-        schema_with_values.append(entry)
-    return SeriesCodec.serialize(schema_with_values)
 
 
 def _build_symbol_details_body(symbol_id: int = 42) -> bytes:
@@ -276,16 +190,6 @@ def _serialize_named(schema: list, field_names: list, values: dict) -> bytes:
     return SeriesCodec.serialize(fields)
 
 
-def _build_record_body(schema: list[dict[str, int]], field_names: list[str], values: dict) -> bytes:
-    """Serialize one legacy ORDER/DEAL/POSITION record with known values."""
-    fields = []
-    for name, field in zip(field_names, schema):
-        entry = dict(field)
-        entry["propValue"] = values.get(name, 0.0 if field["propType"] == PROP_F64 else 0)
-        fields.append(entry)
-    return SeriesCodec.serialize(fields)
-
-
 def _build_trade_result_push_body_6380() -> bytes:
     """Build a build-6380 trade result push body with known field values.
 
@@ -369,12 +273,12 @@ def _build_trade_update_6380_type0_body(*, executed: bool) -> bytes:
         "digits": 2,
         "digits_currency": 2,
     }
-    order = _build_record_body(ORDER_SCHEMA, ORDER_FIELD_NAMES, order_values)
+    order = serialize_record(ORDER_SCHEMA, ORDER_FIELD_NAMES, order_values, string_default=0)
     first = struct.pack("<III", 0, 12345, 0 if not executed else 2) + order
     if not executed:
         return first
     final_values = {**order_values, "order_state": 4, "time_done": 1796951015}
-    final_order = _build_record_body(ORDER_SCHEMA, ORDER_FIELD_NAMES, final_values)
+    final_order = serialize_record(ORDER_SCHEMA, ORDER_FIELD_NAMES, final_values, string_default=0)
     return first + struct.pack("<III", 1, 6789, 0) + final_order
 
 
@@ -396,7 +300,7 @@ def _build_trade_update_6380_type2_body() -> bytes:
         "contract_size": 100.0,
         "digits": 2,
     }
-    deal = _build_record_body(
+    deal = serialize_record(
         DEAL_SCHEMA,
         DEAL_FIELD_NAMES,
         {
@@ -407,8 +311,9 @@ def _build_trade_update_6380_type2_body() -> bytes:
             "position_id": 123456789,
             "comment": "cap123c",
         },
+        string_default=0,
     )
-    position = _build_record_body(
+    position = serialize_record(
         POSITION_SCHEMA,
         POSITION_FIELD_NAMES,
         {
@@ -418,6 +323,7 @@ def _build_trade_update_6380_type2_body() -> bytes:
             "profit": -0.25,
             "comment": "cap123b",
         },
+        string_default=0,
     )
     tail_fields = [{"propType": PROP_F64, "propValue": v} for v in (9996.16, 0.0, 0.0, 0.0, 1.51, 0.0)]
     tail = SeriesCodec.serialize(tail_fields)
@@ -442,7 +348,7 @@ class TestOnTick:
         assert client.transport.on.call_args[0][0] == CMD_TICK_PUSH
         handler = client.transport.on.call_args[0][1]
 
-        body = _build_tick_body(symbol_id=1, bid=1.12345, ask=1.12350)
+        body = build_tick_body(symbol_id=1, bid=1.12345, ask=1.12350)
         result = CommandResult(command=CMD_TICK_PUSH, code=0, body=body)
         handler(result)
 
@@ -462,7 +368,7 @@ class TestOnTick:
         client.on_tick(callback)
         handler = client.transport.on.call_args[0][1]
 
-        body = _build_tick_body(symbol_id=1, bid=474267.0, ask=474268.0, last=474267.0)
+        body = build_tick_body(symbol_id=1, bid=474267.0, ask=474268.0, last=474267.0)
         result = CommandResult(command=CMD_TICK_PUSH, code=0, body=body)
         handler(result)
 
@@ -482,7 +388,7 @@ class TestOnTick:
         client.on_tick(callback)
         handler = client.transport.on.call_args[0][1]
 
-        body = _build_tick_body(symbol_id=1, bid=63220.0, ask=63225.0, last=63222.0)
+        body = build_tick_body(symbol_id=1, bid=63220.0, ask=63225.0, last=63222.0)
         result = CommandResult(command=CMD_TICK_PUSH, code=0, body=body)
         handler(result)
 
@@ -498,7 +404,7 @@ class TestOnTick:
         client = MockClient()
         client._symbols_by_id[1] = SymbolInfo(name="EURGBP", symbol_id=1, digits=5)
 
-        body = _build_tick_body(symbol_id=1, bid=85620.0, ask=85625.0, last=85622.0)
+        body = build_tick_body(symbol_id=1, bid=85620.0, ask=85625.0, last=85622.0)
         result = CommandResult(command=CMD_TICK_PUSH, code=0, body=body)
         client._cache_tick_push(result)
 
@@ -515,7 +421,7 @@ class TestOnTick:
         client.on_tick(callback)
         handler = client.transport.on.call_args[0][1]
 
-        body = _build_tick_body(symbol_id=1, bid=87154.5, ask=87159.5, last=0.0)
+        body = build_tick_body(symbol_id=1, bid=87154.5, ask=87159.5, last=0.0)
         result = CommandResult(command=CMD_TICK_PUSH, code=0, body=body)
         handler(result)
 
@@ -534,7 +440,7 @@ class TestOnTick:
         client.on_tick(callback)
         handler = client.transport.on.call_args[0][1]
 
-        body = _build_tick_body(symbol_id=1, bid=150234.5, ask=150239.5, last=0.0)
+        body = build_tick_body(symbol_id=1, bid=150234.5, ask=150239.5, last=0.0)
         result = CommandResult(command=CMD_TICK_PUSH, code=0, body=body)
         handler(result)
 
@@ -553,7 +459,7 @@ class TestOnTick:
         client.on_tick(callback)
         handler = client.transport.on.call_args[0][1]
 
-        body = _build_tick_body(symbol_id=1, bid=0.87154, ask=0.87159, last=0.0)
+        body = build_tick_body(symbol_id=1, bid=0.87154, ask=0.87159, last=0.0)
         result = CommandResult(command=CMD_TICK_PUSH, code=0, body=body)
         handler(result)
 
@@ -574,7 +480,7 @@ class TestOnTick:
         handler = client.transport.on.call_args[0][1]
 
         # New tick: only ask changed, bid=0.0 means "unchanged"
-        body = _build_tick_body(symbol_id=1, bid=0.0, ask=1.12360, last=0.0)
+        body = build_tick_body(symbol_id=1, bid=0.0, ask=1.12360, last=0.0)
         result = CommandResult(command=CMD_TICK_PUSH, code=0, body=body)
         handler(result)
 
@@ -594,7 +500,7 @@ class TestOnTick:
         handler = client.transport.on.call_args[0][1]
 
         # New tick: only bid changed, ask=0.0 means "unchanged"
-        body = _build_tick_body(symbol_id=1, bid=1.12348, ask=0.0, last=0.0)
+        body = build_tick_body(symbol_id=1, bid=1.12348, ask=0.0, last=0.0)
         result = CommandResult(command=CMD_TICK_PUSH, code=0, body=body)
         handler(result)
 
@@ -609,19 +515,19 @@ class TestOnTick:
         client._symbols_by_id[1] = SymbolInfo(name="EURUSD", symbol_id=1, digits=5)
 
         # First tick: both bid and ask populated
-        body1 = _build_tick_body(symbol_id=1, bid=1.12345, ask=1.12350, last=0.0)
+        body1 = build_tick_body(symbol_id=1, bid=1.12345, ask=1.12350, last=0.0)
         client._cache_tick_push(CommandResult(command=CMD_TICK_PUSH, code=0, body=body1))
         assert abs(client._tick_cache_by_id[1]["bid"] - 1.12345) < 1e-9
         assert abs(client._tick_cache_by_id[1]["ask"] - 1.12350) < 1e-9
 
         # Second tick: only ask updated, bid=0 means unchanged
-        body2 = _build_tick_body(symbol_id=1, bid=0.0, ask=1.12355, last=0.0)
+        body2 = build_tick_body(symbol_id=1, bid=0.0, ask=1.12355, last=0.0)
         client._cache_tick_push(CommandResult(command=CMD_TICK_PUSH, code=0, body=body2))
         assert abs(client._tick_cache_by_id[1]["bid"] - 1.12345) < 1e-9  # kept
         assert abs(client._tick_cache_by_id[1]["ask"] - 1.12355) < 1e-9  # updated
 
         # Third tick: only bid updated, ask=0 means unchanged
-        body3 = _build_tick_body(symbol_id=1, bid=1.12348, ask=0.0, last=0.0)
+        body3 = build_tick_body(symbol_id=1, bid=1.12348, ask=0.0, last=0.0)
         client._cache_tick_push(CommandResult(command=CMD_TICK_PUSH, code=0, body=body3))
         assert abs(client._tick_cache_by_id[1]["bid"] - 1.12348) < 1e-9  # updated
         assert abs(client._tick_cache_by_id[1]["ask"] - 1.12355) < 1e-9  # kept
@@ -635,7 +541,7 @@ class TestOnTick:
         client.on_tick(callback)
         handler = client.transport.on.call_args[0][1]
 
-        body = _build_tick_body(symbol_id=1, bid=1.12345, ask=0.0, last=0.0)
+        body = build_tick_body(symbol_id=1, bid=1.12345, ask=0.0, last=0.0)
         result = CommandResult(command=CMD_TICK_PUSH, code=0, body=body)
         handler(result)
 
@@ -652,7 +558,7 @@ class TestOnTick:
         client.on_tick(callback)
         handler = client.transport.on.call_args[0][1]
 
-        body = _build_tick_body(symbol_id=1, bid=1.1) + _build_tick_body(symbol_id=2, bid=1.3)
+        body = build_tick_body(symbol_id=1, bid=1.1) + build_tick_body(symbol_id=2, bid=1.3)
         result = CommandResult(command=CMD_TICK_PUSH, code=0, body=body)
         handler(result)
 
@@ -684,7 +590,7 @@ class TestOnTick:
         client.on_tick(callback)
         handler = client.transport.on.call_args[0][1]
 
-        body = _build_tick_body(symbol_id=1) + bytes(30)
+        body = build_tick_body(symbol_id=1) + bytes(30)
         result = CommandResult(command=CMD_TICK_PUSH, code=0, body=body)
         handler(result)
 
@@ -712,7 +618,7 @@ class TestOnTick:
         client.on_tick(callback)
         handler = client.transport.on.call_args[0][1]
 
-        body = _build_tick_body(symbol_id=999)
+        body = build_tick_body(symbol_id=999)
         result = CommandResult(command=CMD_TICK_PUSH, code=0, body=body)
         handler(result)
 
@@ -955,7 +861,7 @@ class TestOnAccountUpdate:
         assert client.transport.on.call_args[0][0] == CMD_ACCOUNT_UPDATE_PUSH
         handler = client.transport.on.call_args[0][1]
 
-        body = _build_account_body()
+        body = build_account_body()
         result = CommandResult(command=CMD_ACCOUNT_UPDATE_PUSH, code=0, body=body)
         handler(result)
 
@@ -1027,7 +933,7 @@ class TestOnBookUpdate:
         assert client.transport.on.call_args[0][0] == CMD_BOOK_PUSH
         handler = client.transport.on.call_args[0][1]
 
-        body = _build_book_body(symbol_id=42, bid_price=1.10, ask_price=1.11)
+        body = build_book_body(symbol_id=42, bid_price=1.10, ask_price=1.11)
         result = CommandResult(command=CMD_BOOK_PUSH, code=0, body=body)
         handler(result)
 
@@ -1079,7 +985,7 @@ class TestOnBookUpdate:
         handler = client.transport.on.call_args[0][1]
 
         # Header claims 2 bids but only one level present (trailing level cut).
-        body = _build_book_body(symbol_id=42, bid_count=2, ask_count=0)[:-16]
+        body = build_book_body(symbol_id=42, bid_count=2, ask_count=0)[:-16]
         result = CommandResult(command=CMD_BOOK_PUSH, code=0, body=body)
         handler(result)
 
@@ -1092,7 +998,7 @@ class TestOnBookUpdate:
         client.on_book_update(callback)
         handler = client.transport.on.call_args[0][1]
 
-        body = _build_book_body(symbol_id=999)
+        body = build_book_body(symbol_id=999)
         result = CommandResult(command=CMD_BOOK_PUSH, code=0, body=body)
         handler(result)
 
@@ -2049,7 +1955,7 @@ class TestCacheTickPush:
         client = MockClient()
         client._symbols_by_id[1] = SymbolInfo(name="EURUSD", symbol_id=1, digits=5)
 
-        body = _build_tick_body(symbol_id=1, bid=1.12345, ask=1.12350)
+        body = build_tick_body(symbol_id=1, bid=1.12345, ask=1.12350)
         result = CommandResult(command=CMD_TICK_PUSH, code=0, body=body)
         client._cache_tick_push(result)
 
@@ -2060,7 +1966,7 @@ class TestCacheTickPush:
         client = MockClient()
         client._symbols_by_id[1] = SymbolInfo(name="EURUSD", symbol_id=1, digits=5)
 
-        body = _build_tick_body(symbol_id=1, bid=1.12345)
+        body = build_tick_body(symbol_id=1, bid=1.12345)
         result = CommandResult(command=CMD_TICK_PUSH, code=0, body=body)
         client._cache_tick_push(result)
 
@@ -2072,7 +1978,7 @@ class TestCacheTickPush:
         client._symbols_by_id[1] = SymbolInfo(name="EURUSD", symbol_id=1, digits=5)
 
         for i in range(3):
-            body = _build_tick_body(symbol_id=1, bid=1.0 + i * 0.001)
+            body = build_tick_body(symbol_id=1, bid=1.0 + i * 0.001)
             result = CommandResult(command=CMD_TICK_PUSH, code=0, body=body)
             client._cache_tick_push(result)
 
@@ -2087,7 +1993,7 @@ class TestCacheTickPush:
         client._symbols_by_id[1] = SymbolInfo(name="EURUSD", symbol_id=1, digits=5)
 
         for i in range(10):
-            body = _build_tick_body(symbol_id=1, bid=1.0 + i * 0.001)
+            body = build_tick_body(symbol_id=1, bid=1.0 + i * 0.001)
             result = CommandResult(command=CMD_TICK_PUSH, code=0, body=body)
             client._cache_tick_push(result)
 
@@ -2097,7 +2003,7 @@ class TestCacheTickPush:
         client = MockClient()
         client._symbols_by_id[1] = SymbolInfo(name="EURUSD", symbol_id=1, digits=5)
 
-        body = _build_tick_body(symbol_id=1, bid=1.10)
+        body = build_tick_body(symbol_id=1, bid=1.10)
         result = CommandResult(command=CMD_TICK_PUSH, code=0, body=body)
         client._cache_tick_push(result)
 
@@ -2108,7 +2014,7 @@ class TestCacheTickPush:
         client = MockClient()
         client._symbols_by_id[1] = SymbolInfo(name="EURUSD", symbol_id=1, digits=5)
 
-        body = _build_tick_body(symbol_id=1) + bytes(30)
+        body = build_tick_body(symbol_id=1) + bytes(30)
         result = CommandResult(command=CMD_TICK_PUSH, code=0, body=body)
         client._cache_tick_push(result)
 
@@ -2126,7 +2032,7 @@ class TestCacheTickPush:
     def test_unknown_symbol_id_cached_by_id_only(self) -> None:
         client = MockClient()
 
-        body = _build_tick_body(symbol_id=999, bid=2.0)
+        body = build_tick_body(symbol_id=999, bid=2.0)
         result = CommandResult(command=CMD_TICK_PUSH, code=0, body=body)
         client._cache_tick_push(result)
 
@@ -2138,7 +2044,7 @@ class TestCacheTickPush:
         client._symbols_by_id[1] = SymbolInfo(name="EURUSD", symbol_id=1, digits=5)
         client._symbols_by_id[2] = SymbolInfo(name="GBPUSD", symbol_id=2, digits=5)
 
-        body = _build_tick_body(symbol_id=1, bid=1.1) + _build_tick_body(symbol_id=2, bid=1.3)
+        body = build_tick_body(symbol_id=1, bid=1.1) + build_tick_body(symbol_id=2, bid=1.3)
         result = CommandResult(command=CMD_TICK_PUSH, code=0, body=body)
         client._cache_tick_push(result)
 
@@ -2172,7 +2078,7 @@ class TestCacheBookPush:
         client = MockClient()
         client._symbols_by_id[42] = SymbolInfo(name="EURUSD", symbol_id=42, digits=5)
 
-        body = _build_book_body(symbol_id=42)
+        body = build_book_body(symbol_id=42)
         result = CommandResult(command=CMD_BOOK_PUSH, code=0, body=body)
         client._cache_book_push(result)
 
@@ -2185,7 +2091,7 @@ class TestCacheBookPush:
         client = MockClient()
         client._symbols_by_id[42] = SymbolInfo(name="EURUSD", symbol_id=42, digits=5)
 
-        body = _build_book_body(symbol_id=42)
+        body = build_book_body(symbol_id=42)
         result = CommandResult(command=CMD_BOOK_PUSH, code=0, body=body)
         client._cache_book_push(result)
 
@@ -2203,7 +2109,7 @@ class TestCacheBookPush:
     def test_unknown_symbol_id_cached_by_id_only(self) -> None:
         client = MockClient()
 
-        body = _build_book_body(symbol_id=999)
+        body = build_book_body(symbol_id=999)
         result = CommandResult(command=CMD_BOOK_PUSH, code=0, body=body)
         client._cache_book_push(result)
 
@@ -2214,11 +2120,11 @@ class TestCacheBookPush:
         client = MockClient()
         client._symbols_by_id[42] = SymbolInfo(name="EURUSD", symbol_id=42, digits=5)
 
-        body1 = _build_book_body(symbol_id=42, bid_price=1.10, ask_price=1.11)
+        body1 = build_book_body(symbol_id=42, bid_price=1.10, ask_price=1.11)
         result1 = CommandResult(command=CMD_BOOK_PUSH, code=0, body=body1)
         client._cache_book_push(result1)
 
-        body2 = _build_book_body(symbol_id=42, bid_price=1.20, ask_price=1.21)
+        body2 = build_book_body(symbol_id=42, bid_price=1.20, ask_price=1.21)
         result2 = CommandResult(command=CMD_BOOK_PUSH, code=0, body=body2)
         client._cache_book_push(result2)
 
@@ -2237,7 +2143,7 @@ class TestCacheBookPush:
         client = MockClient()
         client._symbols_by_id[42] = SymbolInfo(name="EURUSD", symbol_id=42, digits=5)
 
-        body = _build_book_body(symbol_id=42, bid_count=2, ask_count=0)[:-16]
+        body = build_book_body(symbol_id=42, bid_count=2, ask_count=0)[:-16]
         result = CommandResult(command=CMD_BOOK_PUSH, code=0, body=body)
         client._cache_book_push(result)
 
@@ -2317,7 +2223,7 @@ class TestCharacterizationCodeFiltering:
         callback = MagicMock()
         client.on_tick(callback)
         handler = client.transport.on.call_args[0][1]
-        body = _build_tick_body(symbol_id=1, bid=1.1000)
+        body = build_tick_body(symbol_id=1, bid=1.1000)
         handler(CommandResult(command=CMD_TICK_PUSH, code=1, body=body))
         callback.assert_not_called()
         assert any(r.levelname == "WARNING" and "dropping" in r.getMessage() for r in caplog.records)
@@ -2351,7 +2257,7 @@ class TestCodeNonzeroDrops:
         callback = MagicMock()
         client.on_tick(callback)
         handler = client.transport.on.call_args[0][1]
-        handler(CommandResult(command=CMD_TICK_PUSH, code=1, body=_build_tick_body(symbol_id=1)))
+        handler(CommandResult(command=CMD_TICK_PUSH, code=1, body=build_tick_body(symbol_id=1)))
         callback.assert_not_called()
         assert any(r.levelname == "WARNING" and "dropping" in r.getMessage() for r in caplog.records)
 
@@ -2399,7 +2305,7 @@ class TestCodeNonzeroDrops:
         callback = MagicMock()
         client.on_account_update(callback)
         handler = client.transport.on.call_args[0][1]
-        handler(CommandResult(command=CMD_ACCOUNT_UPDATE_PUSH, code=1, body=_build_account_body()))
+        handler(CommandResult(command=CMD_ACCOUNT_UPDATE_PUSH, code=1, body=build_account_body()))
         callback.assert_not_called()
         assert any(r.levelname == "WARNING" and "dropping" in r.getMessage() for r in caplog.records)
 
@@ -2444,7 +2350,7 @@ class TestCodeNonzeroDrops:
         callback = MagicMock()
         client.on_book_update(callback)
         handler = client.transport.on.call_args[0][1]
-        handler(CommandResult(command=CMD_BOOK_PUSH, code=1, body=_build_book_body(symbol_id=42)))
+        handler(CommandResult(command=CMD_BOOK_PUSH, code=1, body=build_book_body(symbol_id=42)))
         callback.assert_not_called()
         assert any(r.levelname == "WARNING" and "dropping" in r.getMessage() for r in caplog.records)
 
@@ -2456,7 +2362,7 @@ class TestCodeNonzeroDrops:
         callback = MagicMock()
         client.on_tick_event(callback)
         handler = client.transport.on.call_args[0][1]
-        handler(CommandResult(command=CMD_TICK_PUSH, code=1, body=_build_tick_body(symbol_id=1)))
+        handler(CommandResult(command=CMD_TICK_PUSH, code=1, body=build_tick_body(symbol_id=1)))
         callback.assert_not_called()
         assert any(r.levelname == "WARNING" and "dropping" in r.getMessage() for r in caplog.records)
 
@@ -2467,7 +2373,7 @@ class TestCodeNonzeroDrops:
         callback = MagicMock()
         client.on_book_event(callback)
         handler = client.transport.on.call_args[0][1]
-        handler(CommandResult(command=CMD_BOOK_PUSH, code=1, body=_build_book_body(symbol_id=42)))
+        handler(CommandResult(command=CMD_BOOK_PUSH, code=1, body=build_book_body(symbol_id=42)))
         callback.assert_not_called()
         assert any(r.levelname == "WARNING" and "dropping" in r.getMessage() for r in caplog.records)
 
@@ -2489,7 +2395,7 @@ class TestCodeNonzeroDrops:
         callback = MagicMock()
         client.on_account_event(callback)
         handler = client.transport.on.call_args[0][1]
-        handler(CommandResult(command=CMD_ACCOUNT_UPDATE_PUSH, code=1, body=_build_account_body()))
+        handler(CommandResult(command=CMD_ACCOUNT_UPDATE_PUSH, code=1, body=build_account_body()))
         callback.assert_not_called()
         assert any(r.levelname == "WARNING" and "dropping" in r.getMessage() for r in caplog.records)
 
@@ -2498,11 +2404,11 @@ class TestCodeNonzeroDrops:
         client = MockClient()
         client._symbols_by_id[1] = SymbolInfo(name="EURUSD", symbol_id=1, digits=5)
         client._cache_tick_push(
-            CommandResult(command=CMD_TICK_PUSH, code=0, body=_build_tick_body(symbol_id=1, bid=1.1000))
+            CommandResult(command=CMD_TICK_PUSH, code=0, body=build_tick_body(symbol_id=1, bid=1.1000))
         )
         assert abs(client._tick_cache_by_id[1]["bid"] - 1.1000) < 1e-9
         client._cache_tick_push(
-            CommandResult(command=CMD_TICK_PUSH, code=1, body=_build_tick_body(symbol_id=1, bid=1.3000))
+            CommandResult(command=CMD_TICK_PUSH, code=1, body=build_tick_body(symbol_id=1, bid=1.3000))
         )
         assert abs(client._tick_cache_by_id[1]["bid"] - 1.1000) < 1e-9
         assert len(client._tick_history_by_id[1]) == 1
@@ -2513,11 +2419,11 @@ class TestCodeNonzeroDrops:
         client = MockClient()
         client._symbols_by_id[42] = SymbolInfo(name="EURUSD", symbol_id=42, digits=5)
         client._cache_book_push(
-            CommandResult(command=CMD_BOOK_PUSH, code=0, body=_build_book_body(symbol_id=42, bid_price=1.10))
+            CommandResult(command=CMD_BOOK_PUSH, code=0, body=build_book_body(symbol_id=42, bid_price=1.10))
         )
         assert abs(client._book_cache_by_id[42]["bids"][0]["price"] - 1.10) < 1e-9
         client._cache_book_push(
-            CommandResult(command=CMD_BOOK_PUSH, code=1, body=_build_book_body(symbol_id=42, bid_price=1.20))
+            CommandResult(command=CMD_BOOK_PUSH, code=1, body=build_book_body(symbol_id=42, bid_price=1.20))
         )
         assert abs(client._book_cache_by_id[42]["bids"][0]["price"] - 1.10) < 1e-9
         assert any(r.levelname == "WARNING" and "dropping" in r.getMessage() for r in caplog.records)

@@ -9,12 +9,12 @@
 from __future__ import annotations
 
 import asyncio
-import struct
 import time
 from dataclasses import FrozenInstanceError
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from conftest import build_account_body, build_book_body, build_tick_body
 
 from pymt5.constants import (
     CMD_ACCOUNT_UPDATE_PUSH,
@@ -23,15 +23,10 @@ from pymt5.constants import (
     CMD_TICK_PUSH,
     CMD_TRADE_RESULT_PUSH,
     PROP_F64,
-    PROP_I32,
-    PROP_I64,
-    PROP_U16,
-    PROP_U32,
 )
 from pymt5.events import AccountEvent, BookEvent, HealthStatus, TickEvent, TradeResultEvent
 from pymt5.protocol import ResponseFrame, SeriesCodec
 from pymt5.schemas import (
-    ACCOUNT_WEB_MAIN_SCHEMA,
     TRADE_RESULT_PUSH_SCHEMA,
     TRADE_RESULT_RESPONSE_SCHEMA,
 )
@@ -41,77 +36,6 @@ from pymt5.types import SymbolInfo
 # =====================================================================
 # Helpers
 # =====================================================================
-
-
-def _build_tick_body(
-    symbol_id: int = 1,
-    tick_time: int = 1700000000,
-    fields: int = 0,
-    bid: float = 1.1000,
-    ask: float = 1.1002,
-    last: float = 0.0,
-    tick_volume: int = 10,
-    time_ms_delta: int = 500,
-    flags: int = 0,
-) -> bytes:
-    """Serialize a single tick record into binary bytes."""
-    field_specs = [
-        {"propType": PROP_U32, "propValue": symbol_id},
-        {"propType": PROP_I32, "propValue": tick_time},
-        {"propType": PROP_U32, "propValue": fields},
-        {"propType": PROP_F64, "propValue": bid},
-        {"propType": PROP_F64, "propValue": ask},
-        {"propType": PROP_F64, "propValue": last},
-        {"propType": PROP_I64, "propValue": tick_volume},
-        {"propType": PROP_U32, "propValue": time_ms_delta},
-        {"propType": PROP_U16, "propValue": flags},
-    ]
-    return SeriesCodec.serialize(field_specs)
-
-
-def _build_book_body(
-    symbol_id: int = 42,
-    bid_count: int = 1,
-    ask_count: int = 1,
-    bid_price: float = 1.10,
-    bid_volume: int = 100,
-    ask_price: float = 1.11,
-    ask_volume: int = 200,
-) -> bytes:
-    """Build a book push body with count header, book header, and levels."""
-    count_header = struct.pack("<I", 1)
-    header_fields = [
-        {"propType": PROP_U32, "propValue": symbol_id},
-        {"propType": PROP_I32, "propValue": 0},
-        {"propType": PROP_I32, "propValue": 0},
-        {"propType": PROP_U32, "propValue": bid_count},
-        {"propType": PROP_U32, "propValue": ask_count},
-        {"propType": PROP_U16, "propValue": 0},
-    ]
-    header_data = SeriesCodec.serialize(header_fields)
-    bid_level = SeriesCodec.serialize(
-        [
-            {"propType": PROP_F64, "propValue": bid_price},
-            {"propType": PROP_I64, "propValue": bid_volume},
-        ]
-    )
-    ask_level = SeriesCodec.serialize(
-        [
-            {"propType": PROP_F64, "propValue": ask_price},
-            {"propType": PROP_I64, "propValue": ask_volume},
-        ]
-    )
-    return count_header + header_data + bid_level + ask_level
-
-
-def _build_account_body() -> bytes:
-    """Build a minimal valid account response body."""
-    schema_with_values = []
-    for field in ACCOUNT_WEB_MAIN_SCHEMA:
-        entry = dict(field)
-        entry["propValue"] = 0.0 if field["propType"] == PROP_F64 else 0
-        schema_with_values.append(entry)
-    return SeriesCodec.serialize(schema_with_values)
 
 
 def _build_trade_result_push_body() -> bytes:
@@ -360,7 +284,7 @@ class TestTypedTickHandler:
 
         handler = mixin.on_tick_event(callback)
 
-        body = _build_tick_body(symbol_id=1, bid=1.12345, ask=1.12350)
+        body = build_tick_body(symbol_id=1, bid=1.12345, ask=1.12350)
         result = CommandResult(command=CMD_TICK_PUSH, code=0, body=body)
         handler(result)
 
@@ -379,7 +303,7 @@ class TestTypedTickHandler:
         received = []
         handler = mixin.on_tick_event(received.append)
 
-        body = _build_tick_body(symbol_id=1, bid=1.1)
+        body = build_tick_body(symbol_id=1, bid=1.1)
         handler(CommandResult(command=CMD_TICK_PUSH, code=0, body=body))
 
         with pytest.raises(FrozenInstanceError):
@@ -393,7 +317,7 @@ class TestTypedTickHandler:
         received = []
         handler = mixin.on_tick_event(received.append)
 
-        body = _build_tick_body(symbol_id=1, bid=1.1) + _build_tick_body(symbol_id=2, bid=1.3)
+        body = build_tick_body(symbol_id=1, bid=1.1) + build_tick_body(symbol_id=2, bid=1.3)
         handler(CommandResult(command=CMD_TICK_PUSH, code=0, body=body))
 
         assert len(received) == 2
@@ -440,7 +364,7 @@ class TestTypedBookHandler:
         received = []
         handler = mixin.on_book_event(received.append)
 
-        body = _build_book_body(symbol_id=42, bid_price=1.10, ask_price=1.11)
+        body = build_book_body(symbol_id=42, bid_price=1.10, ask_price=1.11)
         handler(CommandResult(command=CMD_BOOK_PUSH, code=0, body=body))
 
         assert len(received) == 1
@@ -457,7 +381,7 @@ class TestTypedBookHandler:
         received = []
         handler = mixin.on_book_event(received.append)
 
-        body = _build_book_body(symbol_id=42)
+        body = build_book_body(symbol_id=42)
         handler(CommandResult(command=CMD_BOOK_PUSH, code=0, body=body))
 
         with pytest.raises(FrozenInstanceError):
@@ -531,7 +455,7 @@ class TestTypedAccountHandler:
         received = []
         handler = mixin.on_account_event(received.append)
 
-        body = _build_account_body()
+        body = build_account_body()
         handler(CommandResult(command=CMD_ACCOUNT_UPDATE_PUSH, code=0, body=body))
 
         assert len(received) == 1
@@ -545,7 +469,7 @@ class TestTypedAccountHandler:
         received = []
         handler = mixin.on_account_event(received.append)
 
-        body = _build_account_body()
+        body = build_account_body()
         handler(CommandResult(command=CMD_ACCOUNT_UPDATE_PUSH, code=0, body=body))
 
         with pytest.raises(FrozenInstanceError):

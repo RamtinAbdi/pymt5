@@ -6,6 +6,7 @@ import struct
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from conftest import mock_send, serialize_record
 
 from pymt5._order_manager import OrderManager, OrderState
 from pymt5._trading import _TradingMixin
@@ -17,8 +18,6 @@ from pymt5.constants import (
     ORDER_TYPE_BUY_STOP_LIMIT,
     ORDER_TYPE_SELL,
     ORDER_TYPE_SELL_STOP_LIMIT,
-    PROP_F64,
-    PROP_FIXED_STRING,
     TRADE_ACTION_DEAL,
     TRADE_ACTION_MODIFY,
     TRADE_ACTION_PENDING,
@@ -66,28 +65,10 @@ from pymt5.types import (
 )
 
 
-def _make_client() -> MT5WebClient:
-    client = MT5WebClient()
-    client.transport.is_ready = True
-    client.transport.send_command = AsyncMock()
+def _make_client(make_build_client) -> MT5WebClient:
+    client = make_build_client(ready=True)
+    client.transport.send_command = mock_send()
     return client
-
-
-def _serialize_from_schema(schema: list[dict[str, int]], field_names: list[str], values: dict[str, object]) -> bytes:
-    specs = []
-    for field_spec, name in zip(schema, field_names):
-        entry = dict(field_spec)
-        prop_type = entry["propType"]
-        default: object
-        if prop_type == PROP_FIXED_STRING:
-            default = ""
-        elif prop_type == PROP_F64:
-            default = 0.0
-        else:
-            default = 0
-        entry["propValue"] = values.get(name, default)
-        specs.append(entry)
-    return SeriesCodec.serialize(specs)
 
 
 def _symbol_info(
@@ -144,8 +125,8 @@ class TestFiniteValidation:
 
 
 class TestStopLimitOrderCheck:
-    async def test_resolve_reference_price_uses_market_quote_for_stop_limit(self) -> None:
-        client = _make_client()
+    async def test_resolve_reference_price_uses_market_quote_for_stop_limit(self, make_build_client) -> None:
+        client = _make_client(make_build_client)
         info = _symbol_info()
         client.symbol_info_tick = MagicMock(return_value={"ask": 1.1000, "bid": 1.0998})
 
@@ -170,8 +151,8 @@ class TestStopLimitOrderCheck:
         assert await client._resolve_order_check_price(buy_req, info) == pytest.approx(1.1030)
         assert await client._resolve_order_check_price(sell_req, info) == pytest.approx(1.0970)
 
-    async def test_buy_and_sell_stop_limit_valid_with_stops_level(self) -> None:
-        client = _make_client()
+    async def test_buy_and_sell_stop_limit_valid_with_stops_level(self, make_build_client) -> None:
+        client = _make_client(make_build_client)
         client.symbol_info = AsyncMock(return_value=_symbol_info(trade_stops_level=20, point=0.0001))
         client.symbol_info_tick = MagicMock(return_value={"ask": 1.1000, "bid": 1.0998})
         client.get_account = AsyncMock(return_value={"balance": 10000.0, "equity": 10000.0, "margin": 0.0})
@@ -230,6 +211,7 @@ class TestStopLimitOrderCheck:
     )
     async def test_stop_limit_rejects_invalid_trigger_or_stops(
         self,
+        make_build_client,
         order_type: int,
         price: float,
         stoplimit: float,
@@ -237,7 +219,7 @@ class TestStopLimitOrderCheck:
         tp: float,
         stops_level: int,
     ) -> None:
-        client = _make_client()
+        client = _make_client(make_build_client)
         client.symbol_info = AsyncMock(return_value=_symbol_info(trade_stops_level=stops_level, point=0.0001))
         client.symbol_info_tick = MagicMock(return_value={"ask": 1.1000, "bid": 1.0998})
         client.get_account = AsyncMock(return_value={"balance": 10000.0, "equity": 10000.0, "margin": 0.0})
@@ -257,8 +239,8 @@ class TestStopLimitOrderCheck:
         )
         assert res["retcode"] == TRADE_RETCODE_INVALID_STOPS
 
-    async def test_stop_limit_missing_trigger_price_and_no_tick_fallback(self) -> None:
-        client = _make_client()
+    async def test_stop_limit_missing_trigger_price_and_no_tick_fallback(self, make_build_client) -> None:
+        client = _make_client(make_build_client)
         info = _symbol_info(trade_stops_level=20, point=0.0001)
         client.symbol_info = AsyncMock(return_value=info)
         client.symbol_info_tick = MagicMock(return_value=None)
@@ -329,8 +311,8 @@ class TestStopLimitOrderCheck:
 
 
 class TestHistoryDealsTicketFilter:
-    async def test_history_deals_get_filters_by_deal_ticket_not_trade_order(self) -> None:
-        client = _make_client()
+    async def test_history_deals_get_filters_by_deal_ticket_not_trade_order(self, make_build_client) -> None:
+        client = _make_client(make_build_client)
         client.get_deals = AsyncMock(
             return_value=[
                 {"deal": 10, "trade_order": 200, "trade_symbol": "EURUSD"},
@@ -356,8 +338,8 @@ class TestHistoryDealsTicketFilter:
 
 
 class TestOrderCheckZeroEquityAndMarginFree:
-    async def test_order_check_preserves_zero_equity(self) -> None:
-        client = _make_client()
+    async def test_order_check_preserves_zero_equity(self, make_build_client) -> None:
+        client = _make_client(make_build_client)
         client.symbol_info = AsyncMock(return_value=_symbol_info(trade_stops_level=0))
         client.symbol_info_tick = MagicMock(return_value={"ask": 1.1000, "bid": 1.0998})
         client.get_account = AsyncMock(return_value={"balance": 10000.0, "equity": 0.0, "margin": 0.0})
@@ -370,8 +352,8 @@ class TestOrderCheckZeroEquityAndMarginFree:
         assert res["margin_free"] == -50.0
         assert res["retcode"] == TRADE_RETCODE_NO_MONEY
 
-    async def test_order_check_falls_back_only_when_equity_is_none(self) -> None:
-        client = _make_client()
+    async def test_order_check_falls_back_only_when_equity_is_none(self, make_build_client) -> None:
+        client = _make_client(make_build_client)
         client.symbol_info = AsyncMock(return_value=_symbol_info(trade_stops_level=0))
         client.symbol_info_tick = MagicMock(return_value={"ask": 1.1000, "bid": 1.0998})
         client.get_account = AsyncMock(return_value={"balance": 10000.0, "equity": None, "margin": 0.0})
@@ -383,8 +365,8 @@ class TestOrderCheckZeroEquityAndMarginFree:
         assert res["equity"] == 10000.0
         assert res["retcode"] == 0
 
-    async def test_order_check_exception_path_preserves_zero_equity_and_margin_free(self) -> None:
-        client = _make_client()
+    async def test_order_check_exception_path_preserves_zero_equity_and_margin_free(self, make_build_client) -> None:
+        client = _make_client(make_build_client)
         client._normalize_order_request = MagicMock(side_effect=ValueError("boom"))
         client.get_account = AsyncMock(
             return_value={"balance": 10000.0, "equity": 0.0, "margin": 0.0, "margin_free": 0.0}
@@ -433,8 +415,10 @@ class TestCurrencyBrokerSymbolMatching:
             (["mEURUSD", "EURUSDm"], "EURUSDm"),
         ],
     )
-    async def test_find_conversion_symbol_name_matches_broker_variants(self, symbols: list[str], expected: str) -> None:
-        client = _make_client()
+    async def test_find_conversion_symbol_name_matches_broker_variants(
+        self, make_build_client, symbols: list[str], expected: str
+    ) -> None:
+        client = _make_client(make_build_client)
         client._symbols = {name: SymbolInfo(name=name, symbol_id=idx + 1, digits=5) for idx, name in enumerate(symbols)}
 
         assert await client._find_conversion_symbol_name("EUR", "USD") == expected
@@ -448,9 +432,9 @@ class TestCurrencyBrokerSymbolMatching:
         ],
     )
     async def test_find_conversion_symbol_name_rejects_false_positives(
-        self, symbols: list[str], base: str, quote: str
+        self, make_build_client, symbols: list[str], base: str, quote: str
     ) -> None:
-        client = _make_client()
+        client = _make_client(make_build_client)
         client._symbols = {name: SymbolInfo(name=name, symbol_id=idx + 1, digits=5) for idx, name in enumerate(symbols)}
 
         assert await client._find_conversion_symbol_name(base, quote) is None
@@ -533,7 +517,7 @@ class TestOrderManagerHardening:
         mgr = OrderManager()
         mgr.track_order(777, "EURUSD", ORDER_TYPE_BUY, 1.0, 1.1)
 
-        raw_partial = _serialize_from_schema(
+        raw_partial = serialize_record(
             ORDER_SCHEMA,
             ORDER_FIELD_NAMES,
             {
@@ -552,7 +536,7 @@ class TestOrderManagerHardening:
         assert order.state == OrderState.PARTIALLY_FILLED
         assert order.filled_volume == pytest.approx(0.75)
 
-        raw_filled = _serialize_from_schema(
+        raw_filled = serialize_record(
             ORDER_SCHEMA,
             ORDER_FIELD_NAMES,
             {
@@ -587,7 +571,7 @@ class TestOrderManagerHardening:
         assert updated.fill_price == pytest.approx(1.1025)
 
         mgr.track_order(202, "GBPUSD", ORDER_TYPE_SELL, 0.5, 1.25)
-        raw_resp = _serialize_from_schema(
+        raw_resp = serialize_record(
             TRADE_RESULT_RESPONSE_SCHEMA,
             TRADE_RESULT_RESPONSE_FIELD_NAMES,
             {
@@ -685,7 +669,7 @@ class TestOrderManagerHardening:
         mgr.on_state_change(lambda o, old: events.append((o.order_id, old, o.state)))
 
         def _decoded_order(values: dict[str, object]) -> dict[str, object]:
-            raw = _serialize_from_schema(ORDER_SCHEMA, ORDER_FIELD_NAMES, values)
+            raw = serialize_record(ORDER_SCHEMA, ORDER_FIELD_NAMES, values)
             return dict(zip(ORDER_FIELD_NAMES, SeriesCodec.parse(raw, ORDER_SCHEMA)))
 
         partial = _decoded_order(
@@ -873,15 +857,15 @@ class TestOrderManagerHardening:
 
 class TestTradingShortBodyAndTruncation:
     @pytest.mark.parametrize("short_body", [b"", b"\x01", b"\x01\x00", b"\x01\x00\x00"])
-    async def test_short_bodies_do_not_raise_struct_error(self, short_body: bytes) -> None:
-        client = _make_client()
+    async def test_short_bodies_do_not_raise_struct_error(self, make_build_client, short_body: bytes) -> None:
+        client = _make_client(make_build_client)
 
-        client.transport.send_command = AsyncMock(
+        client.transport.send_command = mock_send(
             return_value=CommandResult(command=CMD_GET_POSITIONS_ORDERS, code=0, body=short_body)
         )
         assert await client.get_positions_and_orders() == {"positions": [], "orders": []}
 
-        client.transport.send_command = AsyncMock(
+        client.transport.send_command = mock_send(
             return_value=CommandResult(command=CMD_GET_TRADE_HISTORY, code=0, body=short_body)
         )
         assert await client.get_trade_history() == {"deals": [], "orders": []}
@@ -890,21 +874,21 @@ class TestTradingShortBodyAndTruncation:
         assert tr.retcode == -1
         assert tr.success is False
 
-    async def test_truncated_positions_and_deals_raise_protocol_error(self) -> None:
-        client = _make_client()
+    async def test_truncated_positions_and_deals_raise_protocol_error(self, make_build_client) -> None:
+        client = _make_client(make_build_client)
 
-        pos_bytes = _serialize_from_schema(POSITION_SCHEMA, POSITION_FIELD_NAMES, {"position_id": 11})
+        pos_bytes = serialize_record(POSITION_SCHEMA, POSITION_FIELD_NAMES, {"position_id": 11})
         # Header claims 2 positions, but 2nd position is truncated (would look like order_count=999 if parsed).
         truncated_pos_body = struct.pack("<I", 2) + pos_bytes + struct.pack("<I", 999) + b"\x00" * 10
-        client.transport.send_command = AsyncMock(
+        client.transport.send_command = mock_send(
             return_value=CommandResult(command=CMD_GET_POSITIONS_ORDERS, code=0, body=truncated_pos_body)
         )
         with pytest.raises(ProtocolError):
             await client.get_positions_and_orders()
 
-        deal_bytes = _serialize_from_schema(DEAL_SCHEMA, DEAL_FIELD_NAMES, {"deal": 22})
+        deal_bytes = serialize_record(DEAL_SCHEMA, DEAL_FIELD_NAMES, {"deal": 22})
         truncated_deal_body = struct.pack("<I", 2) + deal_bytes + struct.pack("<I", 999) + b"\x00" * 10
-        client.transport.send_command = AsyncMock(
+        client.transport.send_command = mock_send(
             return_value=CommandResult(command=CMD_GET_TRADE_HISTORY, code=0, body=truncated_deal_body)
         )
         with pytest.raises(ProtocolError):
@@ -921,15 +905,15 @@ class TestOrderSendAndTradeRequestLimits:
         "bad_volume",
         [-0.01, 0.0, float("nan"), float("inf"), float("-inf"), 1e12, 1e-12],
     )
-    async def test_order_send_rejects_invalid_and_overflow_volumes(self, bad_volume: float) -> None:
-        client = _make_client()
+    async def test_order_send_rejects_invalid_and_overflow_volumes(self, make_build_client, bad_volume: float) -> None:
+        client = _make_client(make_build_client)
         with pytest.raises(ValidationError):
             await client.order_send({"action": TRADE_ACTION_DEAL, "symbol": "EURUSD", "volume": bad_volume})
         client.transport.send_command.assert_not_awaited()
 
-    async def test_order_send_allows_non_volume_actions_and_rejects_nonfinite_prices(self) -> None:
-        client = _make_client()
-        client.transport.send_command = AsyncMock(
+    async def test_order_send_allows_non_volume_actions_and_rejects_nonfinite_prices(self, make_build_client) -> None:
+        client = _make_client(make_build_client)
+        client.transport.send_command = mock_send(
             return_value=CommandResult(command=12, code=0, body=struct.pack("<I", TRADE_RETCODE_DONE))
         )
         res = await client.order_send({"action": TRADE_ACTION_REMOVE, "order": 12345})
@@ -967,14 +951,16 @@ class TestOrderSendAndTradeRequestLimits:
             {"trade_action": TRADE_ACTION_MODIFY, "order": 123, "price_order": 0.0},
         ],
     )
-    async def test_trade_request_rejects_uint64_overflow_and_bad_prices(self, kwargs: dict[str, object]) -> None:
-        client = _make_client()
+    async def test_trade_request_rejects_uint64_overflow_and_bad_prices(
+        self, make_build_client, kwargs: dict[str, object]
+    ) -> None:
+        client = _make_client(make_build_client)
         with pytest.raises(ValidationError):
             await client.trade_request(**kwargs)  # type: ignore[arg-type]
         client.transport.send_command.assert_not_awaited()
 
-    async def test_order_check_rejects_non_finite_volume_and_prices(self) -> None:
-        client = _make_client()
+    async def test_order_check_rejects_non_finite_volume_and_prices(self, make_build_client) -> None:
+        client = _make_client(make_build_client)
         client.symbol_info = AsyncMock(return_value=_symbol_info())
         client.get_account = AsyncMock(return_value={"balance": 10000.0, "equity": 10000.0, "margin": 0.0})
 
@@ -1013,8 +999,8 @@ class TestOrderSendAndTradeRequestLimits:
 
 
 class TestOrderCheckMarginFailurePropagation:
-    async def test_order_check_propagates_real_margin_failure_and_preserves_last_error(self) -> None:
-        client = _make_client()
+    async def test_order_check_propagates_real_margin_failure_and_preserves_last_error(self, make_build_client) -> None:
+        client = _make_client(make_build_client)
         client.symbol_info = AsyncMock(return_value=_symbol_info(contract_size=0.0, trade_stops_level=0))
         client.symbol_info_tick = MagicMock(return_value={"ask": 1.1000, "bid": 1.0998})
         client.get_account = AsyncMock(
@@ -1029,8 +1015,8 @@ class TestOrderCheckMarginFailurePropagation:
         assert "contract_size" in client.last_error()[1]
         assert "contract_size" in res["comment"]
 
-    async def test_order_check_sets_error_when_mocked_calc_margin_returns_none(self) -> None:
-        client = _make_client()
+    async def test_order_check_sets_error_when_mocked_calc_margin_returns_none(self, make_build_client) -> None:
+        client = _make_client(make_build_client)
         client.symbol_info = AsyncMock(return_value=_symbol_info(trade_stops_level=0))
         client.symbol_info_tick = MagicMock(return_value={"ask": 1.1000, "bid": 1.0998})
         client.get_account = AsyncMock(return_value={"balance": 10000.0, "equity": 10000.0, "margin": 0.0})
@@ -1049,8 +1035,10 @@ class TestOrderCheckMarginFailurePropagation:
 
 
 class TestOrderHelpersPreValidation:
-    async def test_close_position_validates_symbol_and_volume_before_querying_positions(self) -> None:
-        client = _make_client()
+    async def test_close_position_validates_symbol_and_volume_before_querying_positions(
+        self, make_build_client
+    ) -> None:
+        client = _make_client(make_build_client)
         client.get_positions = AsyncMock()
 
         with pytest.raises(ValidationError):
@@ -1063,8 +1051,8 @@ class TestOrderHelpersPreValidation:
         client.get_positions.assert_not_awaited()
         client.transport.send_command.assert_not_awaited()
 
-    async def test_other_order_helpers_validate_symbol_and_price_before_sending(self) -> None:
-        client = _make_client()
+    async def test_other_order_helpers_validate_symbol_and_price_before_sending(self, make_build_client) -> None:
+        client = _make_client(make_build_client)
 
         with pytest.raises(ValidationError):
             await client.close_position_by("", 1, 2)
@@ -1098,11 +1086,11 @@ class TestTypesAndHelpersAlignment:
         assert set(BookLevelRecord.__annotations__) == set(BOOK_LEVEL_FIELD_NAMES)
         assert set(TICK_FIELD_NAMES).issubset(set(TickRecord.__annotations__))
 
-        pos_raw = _serialize_from_schema(POSITION_SCHEMA, POSITION_FIELD_NAMES, {"position_id": 1})
+        pos_raw = serialize_record(POSITION_SCHEMA, POSITION_FIELD_NAMES, {"position_id": 1})
         pos_dict = dict(zip(POSITION_FIELD_NAMES, SeriesCodec.parse(pos_raw, POSITION_SCHEMA)))
         assert set(pos_dict.keys()) == set(PositionRecord.__annotations__)
 
-        deal_raw = _serialize_from_schema(DEAL_SCHEMA, DEAL_FIELD_NAMES, {"deal": 2})
+        deal_raw = serialize_record(DEAL_SCHEMA, DEAL_FIELD_NAMES, {"deal": 2})
         deal_dict = dict(zip(DEAL_FIELD_NAMES, SeriesCodec.parse(deal_raw, DEAL_SCHEMA)))
         assert set(deal_dict.keys()) == set(DealRecord.__annotations__)
 
@@ -1185,8 +1173,8 @@ class TestTypesAndHelpersAlignment:
         assert _TradingMixin._float_or_default(None, 10.0) == 10.0
 
 
-async def test_order_check_twice_raising_get_account_returns_minus99_dict() -> None:
-    client = _make_client()
+async def test_order_check_twice_raising_get_account_returns_minus99_dict(make_build_client) -> None:
+    client = _make_client(make_build_client)
     client.symbol_info = AsyncMock(return_value=_symbol_info(trade_stops_level=0))
     client.symbol_info_tick = MagicMock(return_value={"ask": 1.1000, "bid": 1.0998})
     client.get_account = AsyncMock(side_effect=ProtocolError("account command 3 failed: code=1", code=1, command=3))

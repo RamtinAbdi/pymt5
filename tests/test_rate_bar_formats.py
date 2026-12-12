@@ -4,6 +4,7 @@ import struct
 from unittest.mock import AsyncMock
 
 import pytest
+from conftest import mock_send
 
 from pymt5 import MT5WebClient
 from pymt5._parsers import _parse_rate_bars
@@ -59,7 +60,7 @@ def test_invalid_format_rejected() -> None:
 async def test_get_rates_uses_configuration_and_override(configured: str) -> None:
     body = make_bars([1773293460 + i * 60 for i in range(7)], extended=False)
     client = MT5WebClient(rate_bar_format=configured)
-    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_GET_RATES, code=0, body=body))
+    client.transport.send_command = mock_send(return_value=CommandResult(command=CMD_GET_RATES, code=0, body=body))
     client.get_account = AsyncMock(return_value={"server_offset_time": 0})
     if configured == "auto":
         with pytest.raises(ProtocolError, match="ambiguous"):
@@ -88,7 +89,7 @@ async def test_copy_rates_forwards_override(method: str) -> None:
 @pytest.mark.parametrize("body", [b"", make_bars([1773293460], extended=False)])
 async def test_rates_reject_nonzero_response_before_using_body(method: str, body: bytes) -> None:
     client = MT5WebClient()
-    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_GET_RATES, code=3, body=body))
+    client.transport.send_command = mock_send(return_value=CommandResult(command=CMD_GET_RATES, code=3, body=body))
     client.get_account = AsyncMock(return_value={"server_offset_time": 0})
     with pytest.raises(ProtocolError, match="response code 3"):
         await getattr(client, method)("EURUSD", 1, 0, 1)
@@ -97,7 +98,7 @@ async def test_rates_reject_nonzero_response_before_using_body(method: str, body
 @pytest.mark.parametrize(("method", "expected"), [("get_rates", []), ("get_rates_raw", b"")])
 async def test_rates_successful_empty_response(method: str, expected: object) -> None:
     client = MT5WebClient()
-    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_GET_RATES, code=0, body=b""))
+    client.transport.send_command = mock_send(return_value=CommandResult(command=CMD_GET_RATES, code=0, body=b""))
     client.get_account = AsyncMock(return_value={"server_offset_time": 0})
     assert await getattr(client, method)("EURUSD", 1, 0, 1) == expected
 
@@ -106,7 +107,7 @@ async def test_rates_successful_empty_response(method: str, expected: object) ->
 @pytest.mark.parametrize("count", [0, -1])
 async def test_copy_rates_empty_count_still_validates_override(method: str, count: int) -> None:
     client = MT5WebClient()
-    client.transport.send_command = AsyncMock()
+    client.transport.send_command = mock_send()
     with pytest.raises(ValueError, match="bar_format"):
         await getattr(client, method)("EURUSD", 1, 0, count, bar_format="bad")
     client.transport.send_command.assert_not_awaited()

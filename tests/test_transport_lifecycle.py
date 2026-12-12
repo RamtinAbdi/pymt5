@@ -10,7 +10,7 @@ from collections import deque
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from conftest import FakeWebSocket
+from conftest import FakeWebSocket, build_encrypted_response, make_bootstrap_response_body
 
 from pymt5.constants import (
     CMD_BOOTSTRAP,
@@ -27,32 +27,6 @@ from pymt5.transport import CommandResult, MT5WebSocketTransport
 # ---------------------------------------------------------------------------
 
 
-def _make_bootstrap_response_body(
-    code: int = 0, token: bytes | None = None, key: bytes | None = None, prefix: bytes | None = None
-) -> bytes:
-    """Build a valid (or invalid) bootstrap response body.
-
-    A valid bootstrap response body has:
-      - 2 bytes padding
-      - 64 bytes token  (bytes[2:66])
-      - 16/24/32 bytes AES key (bytes[66:])
-    """
-    tok = token or (b"\xab" * DEFAULT_TOKEN_LENGTH)
-    k = key or (b"\xcd" * 16)  # 16-byte AES key
-    return (prefix if prefix is not None else bytes([0, 0])) + tok + k
-
-
-def _build_encrypted_response(cipher: AESCipher, command: int, code: int, body: bytes) -> bytes:
-    """Encrypt a response frame the same way the server would.
-
-    Frame layout: 2 random bytes + 2-byte command + 1-byte code + body
-    Then encrypt, then wrap with pack_outer.
-    """
-    inner = b"\x00\x00" + struct.pack("<H", command) + bytes([code]) + body
-    encrypted = cipher.encrypt(inner)
-    return pack_outer(encrypted)
-
-
 # ============================================================================
 # 1. connect()
 # ============================================================================
@@ -65,9 +39,9 @@ class TestConnect:
         """Successful connect sets token, cipher, and is_ready."""
         t = MT5WebSocketTransport(uri="wss://example.com", timeout=5.0)
 
-        bootstrap_body = _make_bootstrap_response_body()
+        bootstrap_body = make_bootstrap_response_body()
         init_cipher = initial_cipher()
-        response_bytes = _build_encrypted_response(init_cipher, CMD_BOOTSTRAP, code=0, body=bootstrap_body)
+        response_bytes = build_encrypted_response(init_cipher, CMD_BOOTSTRAP, code=0, body=bootstrap_body)
 
         mock_ws = FakeWebSocket(messages=[response_bytes], block_when_empty=True)
 
@@ -85,9 +59,9 @@ class TestConnect:
         """Bootstrap response with non-zero code raises RuntimeError."""
         t = MT5WebSocketTransport(uri="wss://example.com", timeout=5.0)
 
-        bootstrap_body = _make_bootstrap_response_body()
+        bootstrap_body = make_bootstrap_response_body()
         init_cipher = initial_cipher()
-        response_bytes = _build_encrypted_response(init_cipher, CMD_BOOTSTRAP, code=1, body=bootstrap_body)
+        response_bytes = build_encrypted_response(init_cipher, CMD_BOOTSTRAP, code=1, body=bootstrap_body)
 
         mock_ws = FakeWebSocket(messages=[response_bytes], block_when_empty=True)
 
@@ -103,7 +77,7 @@ class TestConnect:
 
         short_body = b"\x00" * 10
         init_cipher = initial_cipher()
-        response_bytes = _build_encrypted_response(init_cipher, CMD_BOOTSTRAP, code=0, body=short_body)
+        response_bytes = build_encrypted_response(init_cipher, CMD_BOOTSTRAP, code=0, body=short_body)
 
         mock_ws = FakeWebSocket(messages=[response_bytes], block_when_empty=True)
 
@@ -117,9 +91,9 @@ class TestConnect:
         """connect() sends a bootstrap command over WebSocket."""
         t = MT5WebSocketTransport(uri="wss://example.com", timeout=5.0)
 
-        bootstrap_body = _make_bootstrap_response_body()
+        bootstrap_body = make_bootstrap_response_body()
         init_cipher = initial_cipher()
-        response_bytes = _build_encrypted_response(init_cipher, CMD_BOOTSTRAP, code=0, body=bootstrap_body)
+        response_bytes = build_encrypted_response(init_cipher, CMD_BOOTSTRAP, code=0, body=bootstrap_body)
 
         mock_ws = FakeWebSocket(messages=[response_bytes], block_when_empty=True)
 
@@ -138,9 +112,9 @@ class TestConnect:
         """Calling connect() when already connected closes existing connection first."""
         t = MT5WebSocketTransport(uri="wss://example.com", timeout=5.0)
 
-        bootstrap_body = _make_bootstrap_response_body()
+        bootstrap_body = make_bootstrap_response_body()
         init_cipher = initial_cipher()
-        response_bytes = _build_encrypted_response(init_cipher, CMD_BOOTSTRAP, code=0, body=bootstrap_body)
+        response_bytes = build_encrypted_response(init_cipher, CMD_BOOTSTRAP, code=0, body=bootstrap_body)
 
         mock_ws1 = FakeWebSocket(messages=[response_bytes], block_when_empty=True)
         mock_ws2 = FakeWebSocket(messages=[response_bytes], block_when_empty=True)
@@ -162,9 +136,9 @@ class TestConnect:
         """server_build is reset to 0 after close."""
         t = MT5WebSocketTransport(uri="wss://example.com", timeout=5.0)
 
-        bootstrap_body = _make_bootstrap_response_body(prefix=struct.pack("<H", 6380))
+        bootstrap_body = make_bootstrap_response_body(prefix=struct.pack("<H", 6380))
         init_cipher = initial_cipher()
-        response_bytes = _build_encrypted_response(init_cipher, CMD_BOOTSTRAP, code=0, body=bootstrap_body)
+        response_bytes = build_encrypted_response(init_cipher, CMD_BOOTSTRAP, code=0, body=bootstrap_body)
 
         mock_ws = FakeWebSocket(messages=[response_bytes], block_when_empty=True)
 
@@ -179,11 +153,11 @@ class TestConnect:
         """A push during the second connection's CONNECTING window is not delivered."""
         t = MT5WebSocketTransport(uri="wss://example.com", timeout=5.0)
 
-        bootstrap_6380 = _build_encrypted_response(
+        bootstrap_6380 = build_encrypted_response(
             initial_cipher(),
             CMD_BOOTSTRAP,
             code=0,
-            body=_make_bootstrap_response_body(prefix=struct.pack("<H", 6380)),
+            body=make_bootstrap_response_body(prefix=struct.pack("<H", 6380)),
         )
         mock_ws1 = FakeWebSocket(messages=[bootstrap_6380], block_when_empty=True)
 
@@ -195,12 +169,12 @@ class TestConnect:
         received = []
         t.on(CMD_TICK_PUSH, lambda r: received.append(r))
 
-        tick_frame = _build_encrypted_response(initial_cipher(), CMD_TICK_PUSH, code=0, body=b"connecting-tick")
-        bootstrap_frame_6320 = _build_encrypted_response(
+        tick_frame = build_encrypted_response(initial_cipher(), CMD_TICK_PUSH, code=0, body=b"connecting-tick")
+        bootstrap_frame_6320 = build_encrypted_response(
             initial_cipher(),
             CMD_BOOTSTRAP,
             code=0,
-            body=_make_bootstrap_response_body(prefix=struct.pack("<H", 6320)),
+            body=make_bootstrap_response_body(prefix=struct.pack("<H", 6320)),
         )
         mock_ws2 = FakeWebSocket(messages=[tick_frame, bootstrap_frame_6320], block_when_empty=True)
 
@@ -214,11 +188,11 @@ class TestConnect:
         """After reconnect, server_build reflects the second bootstrap (6320)."""
         t = MT5WebSocketTransport(uri="wss://example.com", timeout=5.0)
 
-        bootstrap_6380 = _build_encrypted_response(
+        bootstrap_6380 = build_encrypted_response(
             initial_cipher(),
             CMD_BOOTSTRAP,
             code=0,
-            body=_make_bootstrap_response_body(prefix=struct.pack("<H", 6380)),
+            body=make_bootstrap_response_body(prefix=struct.pack("<H", 6380)),
         )
         mock_ws1 = FakeWebSocket(messages=[bootstrap_6380], block_when_empty=True)
 
@@ -230,12 +204,12 @@ class TestConnect:
         received = []
         t.on(CMD_TICK_PUSH, lambda r: received.append(r))
 
-        tick_frame = _build_encrypted_response(initial_cipher(), CMD_TICK_PUSH, code=0, body=b"connecting-tick")
-        bootstrap_frame_6320 = _build_encrypted_response(
+        tick_frame = build_encrypted_response(initial_cipher(), CMD_TICK_PUSH, code=0, body=b"connecting-tick")
+        bootstrap_frame_6320 = build_encrypted_response(
             initial_cipher(),
             CMD_BOOTSTRAP,
             code=0,
-            body=_make_bootstrap_response_body(prefix=struct.pack("<H", 6320)),
+            body=make_bootstrap_response_body(prefix=struct.pack("<H", 6320)),
         )
         mock_ws2 = FakeWebSocket(messages=[tick_frame, bootstrap_frame_6320], block_when_empty=True)
 
@@ -251,9 +225,9 @@ class TestConnect:
         """connect() creates a _recv_task."""
         t = MT5WebSocketTransport(uri="wss://example.com", timeout=5.0)
 
-        bootstrap_body = _make_bootstrap_response_body()
+        bootstrap_body = make_bootstrap_response_body()
         init_cipher = initial_cipher()
-        response_bytes = _build_encrypted_response(init_cipher, CMD_BOOTSTRAP, code=0, body=bootstrap_body)
+        response_bytes = build_encrypted_response(init_cipher, CMD_BOOTSTRAP, code=0, body=bootstrap_body)
 
         mock_ws = FakeWebSocket(messages=[response_bytes], block_when_empty=True)
 
@@ -532,7 +506,7 @@ class TestRecvLoop:
         t.cipher = cipher
 
         # Build an encrypted response for CMD_TICK_PUSH
-        response_bytes = _build_encrypted_response(cipher, CMD_TICK_PUSH, code=0, body=b"tickdata")
+        response_bytes = build_encrypted_response(cipher, CMD_TICK_PUSH, code=0, body=b"tickdata")
 
         received = []
         t.on(CMD_TICK_PUSH, lambda r: received.append(r))
@@ -556,7 +530,7 @@ class TestRecvLoop:
         received = []
         t.on(CMD_TICK_PUSH, lambda r: received.append(r))
 
-        valid_response = _build_encrypted_response(cipher, CMD_TICK_PUSH, code=0, body=b"data")
+        valid_response = build_encrypted_response(cipher, CMD_TICK_PUSH, code=0, body=b"data")
 
         mock_ws = FakeWebSocket(messages=["text message", valid_response])
         t.ws = mock_ws
@@ -577,7 +551,7 @@ class TestRecvLoop:
         # First message: garbage (will cause parse error)
         garbage = b"\x00\x01\x02\x03"
         # Second message: valid
-        valid_response = _build_encrypted_response(cipher, CMD_TICK_PUSH, code=0, body=b"good")
+        valid_response = build_encrypted_response(cipher, CMD_TICK_PUSH, code=0, body=b"good")
 
         mock_ws = FakeWebSocket(messages=[garbage, valid_response])
         t.ws = mock_ws
@@ -600,7 +574,7 @@ class TestRecvLoop:
         bad_inner = b"\xff" * 32
         outer_bad = pack_outer(bad_inner)
 
-        valid_response = _build_encrypted_response(cipher, CMD_TICK_PUSH, code=0, body=b"ok")
+        valid_response = build_encrypted_response(cipher, CMD_TICK_PUSH, code=0, body=b"ok")
 
         mock_ws = FakeWebSocket(messages=[outer_bad, valid_response])
         t.ws = mock_ws
@@ -692,7 +666,7 @@ class TestRecvLoop:
         future = loop.create_future()
         t._pending[CMD_GET_ACCOUNT].append(future)
 
-        response_bytes = _build_encrypted_response(cipher, CMD_GET_ACCOUNT, code=0, body=b"account_data")
+        response_bytes = build_encrypted_response(cipher, CMD_GET_ACCOUNT, code=0, body=b"account_data")
 
         mock_ws = FakeWebSocket(messages=[response_bytes])
         t.ws = mock_ws
@@ -713,7 +687,7 @@ class TestRecvLoop:
         received = []
         t.on(CMD_TICK_PUSH, lambda r: received.append(r))
 
-        response_bytes = _build_encrypted_response(cipher, CMD_TICK_PUSH, code=0, body=b"mv_data")
+        response_bytes = build_encrypted_response(cipher, CMD_TICK_PUSH, code=0, body=b"mv_data")
         mv_message = memoryview(response_bytes)
 
         mock_ws = FakeWebSocket(messages=[mv_message])
@@ -930,9 +904,9 @@ class TestEdgeCases:
         t = MT5WebSocketTransport(uri="wss://example.com", timeout=5.0)
         t.cipher = AESCipher(b"\x00" * 16)
 
-        bootstrap_body = _make_bootstrap_response_body()
+        bootstrap_body = make_bootstrap_response_body()
         init_cipher = initial_cipher()
-        response_bytes = _build_encrypted_response(init_cipher, CMD_BOOTSTRAP, code=0, body=bootstrap_body)
+        response_bytes = build_encrypted_response(init_cipher, CMD_BOOTSTRAP, code=0, body=bootstrap_body)
 
         mock_ws = FakeWebSocket(messages=[response_bytes], block_when_empty=True)
 

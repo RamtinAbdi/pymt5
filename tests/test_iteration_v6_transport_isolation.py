@@ -7,7 +7,6 @@ import pytest
 from conftest import FakeWebSocket
 
 import pymt5.transport as transport_module
-from pymt5.client import MT5WebClient
 from pymt5.constants import CMD_BOOTSTRAP, CMD_GET_ACCOUNT, CMD_PING
 from pymt5.exceptions import MT5TimeoutError, SessionError
 from pymt5.protocol import ResponseFrame
@@ -231,11 +230,13 @@ async def test_replacement_connection_is_not_closed_or_notified_by_old_cleanup()
     assert notifications == []
 
 
-async def test_isolation_notifies_client_to_schedule_reconnect():
-    client = MT5WebClient(auto_reconnect=True, timeout=0.02)
+async def test_isolation_notifies_client_to_schedule_reconnect(make_build_client):
+    client = make_build_client(ready=True)
+    client._auto_reconnect = True
+    client.timeout = 0.02
+    client.transport.timeout = 0.02
     socket = AsyncMock()
     client.transport.ws = socket
-    client.transport.is_ready = True
     client._logged_in = True
     client._login_kwargs = {"login": 1, "password": "test"}
     reconnect_started = asyncio.Event()

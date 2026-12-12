@@ -5,6 +5,7 @@ import struct
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from conftest import mock_send
 
 from pymt5 import TRADE_ACTION_MARKET_DEAL, MT5WebClient
 from pymt5.constants import (
@@ -31,7 +32,7 @@ from pymt5.transport import CommandResult, MT5WebSocketTransport
 
 def make_client(profile: str = "legacy") -> MT5WebClient:
     client = MT5WebClient(trade_protocol=profile)
-    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_TRADE_REQUEST, code=0, body=b""))
+    client.transport.send_command = mock_send(return_value=CommandResult(command=CMD_TRADE_REQUEST, code=0, body=b""))
     return client
 
 
@@ -98,7 +99,7 @@ async def test_trade_request_explicit_profile_preserves_caller_action(
 async def test_auto_and_explicit_buy_market_wire_by_build(profile: str, server_build: int, make_build_client) -> None:
     if profile == "auto":
         client = make_build_client(server_build=server_build)
-        client.transport.send_command = AsyncMock(
+        client.transport.send_command = mock_send(
             return_value=CommandResult(command=CMD_TRADE_REQUEST, code=0, body=b"")
         )
     else:
@@ -121,7 +122,7 @@ async def test_auto_and_explicit_close_position_wire_by_build(
 ) -> None:
     if profile == "auto":
         client = make_build_client(server_build=server_build)
-        client.transport.send_command = AsyncMock(
+        client.transport.send_command = mock_send(
             return_value=CommandResult(command=CMD_TRADE_REQUEST, code=0, body=b"")
         )
     else:
@@ -149,7 +150,7 @@ async def test_auto_and_explicit_close_position_wire_by_build(
 
 async def test_auto_build_zero_warns_once_per_transport(make_build_client, caplog) -> None:
     client = make_build_client(server_build=0)
-    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_TRADE_REQUEST, code=0, body=b""))
+    client.transport.send_command = mock_send(return_value=CommandResult(command=CMD_TRADE_REQUEST, code=0, body=b""))
     with caplog.at_level(logging.WARNING, logger="pymt5.client"):
         await client.buy_market("EURUSD", 0.01)
         first = payload_for(client)
@@ -164,7 +165,7 @@ async def test_auto_build_zero_warns_once_per_transport(make_build_client, caplo
 
 async def test_auto_build_over_6380_warns_once_per_transport_and_build(make_build_client, caplog) -> None:
     client = make_build_client(server_build=6381)
-    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_TRADE_REQUEST, code=0, body=b""))
+    client.transport.send_command = mock_send(return_value=CommandResult(command=CMD_TRADE_REQUEST, code=0, body=b""))
     with caplog.at_level(logging.WARNING, logger="pymt5.client"):
         await client.buy_market("EURUSD", 0.01)
         await client.buy_market("EURUSD", 0.01)
@@ -193,14 +194,14 @@ async def test_auto_build_over_6380_warns_once_per_transport_and_build(make_buil
 
 async def test_auto_profile_re_resolves_after_transport_replacement(make_build_client) -> None:
     client = make_build_client(server_build=6090)
-    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_TRADE_REQUEST, code=0, body=b""))
+    client.transport.send_command = mock_send(return_value=CommandResult(command=CMD_TRADE_REQUEST, code=0, body=b""))
     await client.buy_market("EURUSD", 0.01)
     payload = payload_for(client)
     assert len(payload) == 236
     assert struct.unpack_from("<I", payload, 4)[0] == TRADE_ACTION_DEAL
     client.transport = MT5WebSocketTransport("ws://offline.invalid")
     client.transport._server_build = 6380
-    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_TRADE_REQUEST, code=0, body=b""))
+    client.transport.send_command = mock_send(return_value=CommandResult(command=CMD_TRADE_REQUEST, code=0, body=b""))
     await client.buy_market("EURUSD", 0.01)
     payload = payload_for(client)
     assert len(payload) == 248
@@ -209,7 +210,7 @@ async def test_auto_profile_re_resolves_after_transport_replacement(make_build_c
 
 async def test_auto_6380_explicit_deal_footgun_248_action_1(make_build_client) -> None:
     client = make_build_client(server_build=6380)
-    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_TRADE_REQUEST, code=0, body=b""))
+    client.transport.send_command = mock_send(return_value=CommandResult(command=CMD_TRADE_REQUEST, code=0, body=b""))
     await client.trade_request(
         trade_action=TRADE_ACTION_DEAL,
         symbol="EURUSD",
@@ -227,7 +228,7 @@ async def test_auto_non_int_server_build_falls_back_to_legacy(make_build_client,
             client = make_build_client()
             client.transport = MagicMock()
             client.transport.server_build = raw
-            client.transport.send_command = AsyncMock(
+            client.transport.send_command = mock_send(
                 return_value=CommandResult(command=CMD_TRADE_REQUEST, code=0, body=b"")
             )
             await client.buy_market("EURUSD", 0.01)
@@ -248,7 +249,7 @@ async def test_auto_non_int_server_build_falls_back_to_legacy(make_build_client,
 async def test_auto_default_is_legacy_at_build_6090_boundary() -> None:
     client = MT5WebClient()
     client.transport._server_build = 6090
-    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_TRADE_REQUEST, code=0, body=b""))
+    client.transport.send_command = mock_send(return_value=CommandResult(command=CMD_TRADE_REQUEST, code=0, body=b""))
     await client.buy_market("EURUSD", 0.01)
     payload = payload_for(client)
     assert len(payload) == 236
@@ -565,7 +566,7 @@ async def test_pending_payload_auto_6380_build_6090_reserve_248(make_build_clien
     # Plan 005 interaction: auto/build_6090 payload length 248 with the
     # 12-byte reserve; offsets 80/92/96 stay pre-reserve (profile-invariant).
     client = make_build_client(server_build=6380)
-    client.transport.send_command = AsyncMock(return_value=CommandResult(command=CMD_TRADE_REQUEST, code=0, body=b""))
+    client.transport.send_command = mock_send(return_value=CommandResult(command=CMD_TRADE_REQUEST, code=0, body=b""))
     client._full_symbols["EURUSD"] = {"filling_mode": 3}
     await client.buy_limit("EURUSD", 0.01, 1.1)
     payload = payload_for(client)
