@@ -87,8 +87,15 @@ target-version = "py311"
 line-length = 120
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "UP", "B", "SIM"]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "D"]
 ignore = ["B905", "SIM105", "SIM108"]
+
+# D applies to pymt5/ only: tests and scripts are exempt from docstring
+# rules (e.g. docstring-less public tests such as
+# test_login_stores_credentials in tests/test_client_async.py).
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["D"]
+"scripts/**" = ["D"]
 
 [tool.coverage.run]
 omit = ["*/pytest-of-*/*"]

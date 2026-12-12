@@ -117,5 +117,3 @@ def test_structlog_log_level_filters_without_global_configuration(
 @pytest.mark.parametrize("path", [ROOT / "Makefile", ROOT / ".github/workflows/ci.yml"])
 def test_mypy_strict_optional_is_not_disabled(path: Path) -> None:
     assert "--no-strict-optional" not in path.read_text(encoding="utf-8")
-
-
