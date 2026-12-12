@@ -703,15 +703,19 @@ class _OrderHelpersMixin:
         order: int,
         price: float,
         *,
-        sl: float = 0.0,
-        tp: float = 0.0,
-        time_type: int = ORDER_TIME_GTC,
-        expiration: int = 0,
+        sl: float | None = None,
+        tp: float | None = None,
+        time_type: int | None = None,
+        expiration: int | None = None,
         digits: int | None = None,
         filling: int | None = None,
         trade_type: int | None = None,
     ) -> TradeResult:
         """Modify a pending order's price, SL, TP, or expiration.
+
+        Omitted ``sl``, ``tp``, ``time_type``, and ``expiration`` (``None``) preserve the live
+        order's ``price_sl``, ``price_tp``, ``type_time``, and ``time_expiration``; pass explicit
+        ``0.0`` / ``0`` to clear them.
 
         retcode 0 with zero ids (ack_only) does not prove execution — verify by fresh-session snapshot or
         comment-tagged push
@@ -742,6 +746,18 @@ class _OrderHelpersMixin:
             resolved_filling = live["type_filling"]
         else:
             resolved_filling = self._resolve_filling(symbol, None)
+        resolved_sl = sl if sl is not None else (float(live["price_sl"]) if live.get("price_sl") is not None else 0.0)
+        resolved_tp = tp if tp is not None else (float(live["price_tp"]) if live.get("price_tp") is not None else 0.0)
+        resolved_time_type = (
+            time_type
+            if time_type is not None
+            else (int(live["type_time"]) if live.get("type_time") is not None else ORDER_TIME_GTC)
+        )
+        resolved_expiration = (
+            expiration
+            if expiration is not None
+            else (int(live["time_expiration"]) if live.get("time_expiration") is not None else 0)
+        )
         live_volume = live.get("volume_current")
         return await self.trade_request(
             trade_action=TRADE_ACTION_MODIFY,
@@ -752,10 +768,10 @@ class _OrderHelpersMixin:
             trade_type=resolved_trade_type,
             type_filling=resolved_filling,
             price_order=price,
-            price_sl=sl,
-            price_tp=tp,
-            type_time=time_type,
-            time_expiration=expiration,
+            price_sl=resolved_sl,
+            price_tp=resolved_tp,
+            type_time=resolved_time_type,
+            time_expiration=resolved_expiration,
         )
 
     async def cancel_pending_order(

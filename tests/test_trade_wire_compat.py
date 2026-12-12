@@ -573,6 +573,34 @@ async def test_modify_pending_order_payload_complete_offsets() -> None:
     client.get_orders.assert_awaited_once()
 
 
+async def test_modify_pending_order_payload_preserves_live_sl_tp_when_omitted() -> None:
+    client = make_client()
+    client.get_orders = AsyncMock(
+        return_value=[
+            {
+                "trade_order": 1234,
+                "trade_symbol": "BTCUSD",
+                "order_type": ORDER_TYPE_BUY_LIMIT,
+                "type_filling": ORDER_FILLING_RETURN,
+                "volume_current": 1000000,
+                "digits": 0,
+                "price_sl": 45000.0,
+                "price_tp": 50000.0,
+                "type_time": 2,
+                "time_expiration": 1700000000,
+            }
+        ]
+    )
+    await client.modify_pending_order("BTCUSD", 1234, 46000.0)
+    payload = payload_for(client)
+    assert struct.unpack_from("<I", payload, 4)[0] == TRADE_ACTION_MODIFY
+    assert struct.unpack_from("<I", payload, 100)[0] == 2
+    assert struct.unpack_from("<d", payload, 112)[0] == pytest.approx(46000.0)
+    assert struct.unpack_from("<d", payload, 128)[0] == pytest.approx(45000.0)
+    assert struct.unpack_from("<d", payload, 136)[0] == pytest.approx(50000.0)
+    assert struct.unpack_from("<I", payload, 232)[0] == 1700000000
+
+
 async def test_pending_payload_auto_6380_build_6090_reserve_248(make_build_client) -> None:
     # Plan 005 interaction: auto/build_6090 payload length 248 with the
     # 12-byte reserve; offsets 80/92/96 stay pre-reserve (profile-invariant).

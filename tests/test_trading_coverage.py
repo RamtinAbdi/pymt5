@@ -3261,3 +3261,55 @@ async def test_modify_pending_order_fetch_error_wrapped_and_sends_nothing(make_b
         await client.modify_pending_order("EURUSD", order=99999, price=1.09)
     assert isinstance(excinfo.value.__cause__, RuntimeError)
     mock.assert_not_awaited()
+
+
+async def test_modify_pending_order_preserves_live_sl_tp_and_expiration_when_omitted(make_build_client):
+    client = _make_client(make_build_client)
+    client.get_orders = AsyncMock(
+        return_value=[
+            _live_order_record(
+                price_sl=1.08,
+                price_tp=1.12,
+                type_time=2,
+                time_expiration=1700000000,
+            )
+        ]
+    )
+    mock = _capture_trade_request(client)
+    await client.modify_pending_order("EURUSD", 99999, 1.09)
+    kwargs = mock.call_args.kwargs
+    assert kwargs["price_sl"] == 1.08
+    assert kwargs["price_tp"] == 1.12
+    assert kwargs["type_time"] == 2
+    assert kwargs["time_expiration"] == 1700000000
+
+
+async def test_modify_pending_order_explicit_zero_clears_live_sl_tp(make_build_client):
+    client = _make_client(make_build_client)
+    client.get_orders = AsyncMock(
+        return_value=[
+            _live_order_record(
+                price_sl=1.08,
+                price_tp=1.12,
+                type_time=2,
+                time_expiration=1700000000,
+            )
+        ]
+    )
+    mock = _capture_trade_request(client)
+    await client.modify_pending_order("EURUSD", 99999, 1.09, sl=0.0, tp=0.0, time_type=0, expiration=0)
+    kwargs = mock.call_args.kwargs
+    assert kwargs["price_sl"] == 0.0
+    assert kwargs["price_tp"] == 0.0
+    assert kwargs["type_time"] == 0
+    assert kwargs["time_expiration"] == 0
+
+
+async def test_modify_pending_order_explicit_values_override_live_sl_tp(make_build_client):
+    client = _make_client(make_build_client)
+    client.get_orders = AsyncMock(return_value=[_live_order_record(price_sl=1.08, price_tp=1.12)])
+    mock = _capture_trade_request(client)
+    await client.modify_pending_order("EURUSD", 99999, 1.09, sl=1.07, tp=1.15)
+    kwargs = mock.call_args.kwargs
+    assert kwargs["price_sl"] == 1.07
+    assert kwargs["price_tp"] == 1.15
