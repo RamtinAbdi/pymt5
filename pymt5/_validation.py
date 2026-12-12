@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 
-from pymt5.exceptions import SessionError, ValidationError
+from pymt5.exceptions import ValidationError
 
 
 def validate_volume(volume: float) -> None:
@@ -25,11 +25,3 @@ def validate_symbol_name(name: str) -> None:
         raise ValidationError("symbol name must be non-empty")
     if not name.isprintable():
         raise ValidationError(f"symbol name contains non-printable characters: {name!r}")
-
-
-def validate_connection_state(is_ready: bool, logged_in: bool) -> None:
-    """Validate that the client is connected and logged in."""
-    if not is_ready:
-        raise SessionError("transport is not connected")
-    if not logged_in:
-        raise SessionError("not logged in")

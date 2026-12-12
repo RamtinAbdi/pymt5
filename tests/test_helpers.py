@@ -120,6 +120,75 @@ def test_utf16le_roundtrip_unicode():
     assert decoded == text
 
 
+def _legacy_decode(data):
+    result = []
+    i = 0
+    while i + 1 < len(data):
+        code = int.from_bytes(data[i : i + 2], "little")
+        if code == 0:
+            break
+        if 0xD800 <= code <= 0xDBFF and i + 3 < len(data):
+            low = int.from_bytes(data[i + 2 : i + 4], "little")
+            if 0xDC00 <= low <= 0xDFFF:
+                result.append(chr(0x10000 + ((code - 0xD800) << 10) + low - 0xDC00))
+                i += 4
+                continue
+        result.append(chr(code))
+        i += 2
+    return "".join(result)
+
+
+def test_decode_utf16le_matches_legacy_loop():
+    import random
+
+    def u(*units):
+        return b"".join(int(x).to_bytes(2, "little") for x in units)
+
+    edges = [
+        b"",
+        b"\x00",
+        b"A",
+        b"A\x00B",
+        b"H\x00e\x00\x00\x00junk-after-nul",
+        u(0x41, 0x00, 0x42),
+        "𐀀".encode("utf-16-le"),
+        "😀".encode("utf-16-le", errors="surrogatepass"),
+        u(0xD800),
+        u(0xD800, 0x41),
+        u(0xDC00),
+        u(0x41, 0xDC00),
+        u(0xD800, 0xD800),
+        u(0xDC00, 0xD800),
+        u(0xD83D, 0xDE00),
+        u(0xD800) + b"A",
+        u(0x41, 0xD800) + b"B",
+        u(0xDBFF, 0xDFFF),
+        u(0xD800, 0xDC00),
+        u(0x0000),
+        b"A\x00\x00\x00",
+        "Hello".encode("utf-16-le") + bytes(54),
+    ]
+    for data in edges:
+        assert decode_utf16le(data) == _legacy_decode(data), data
+
+    rng = random.Random(0)
+    bulk = 0
+    for _ in range(20000):
+        n = rng.randrange(0, 65)
+        data = bytes(rng.randrange(256) for _ in range(n))
+        assert decode_utf16le(data) == _legacy_decode(data), data
+        bulk += 1
+    pool = [0x00, 0x41, 0xE9, 0xD800, 0xDBFF, 0xDC00, 0xDFFF, 0x20AC, 0xFFFE]
+    for _ in range(5000):
+        units = [rng.choice(pool) for _ in range(rng.randrange(0, 9))]
+        data = u(*units)
+        if rng.random() < 0.3:
+            data += b"X"
+        assert decode_utf16le(data) == _legacy_decode(data), data
+        bulk += 1
+    assert bulk == 25000
+
+
 # ---- pad_ascii / truncate_ascii ----
 
 

@@ -5,12 +5,11 @@ from __future__ import annotations
 import pytest
 
 from pymt5._validation import (
-    validate_connection_state,
     validate_price,
     validate_symbol_name,
     validate_volume,
 )
-from pymt5.exceptions import SessionError, ValidationError
+from pymt5.exceptions import ValidationError
 
 # ---------------------------------------------------------------------------
 # validate_volume
@@ -167,38 +166,3 @@ class TestValidateSymbolName:
     def test_is_validation_error_subclass_of_value_error(self) -> None:
         with pytest.raises(ValueError):
             validate_symbol_name("")
-
-
-# ---------------------------------------------------------------------------
-# validate_connection_state
-# ---------------------------------------------------------------------------
-
-
-class TestValidateConnectionState:
-    """Tests for validate_connection_state."""
-
-    def test_both_true_passes(self) -> None:
-        validate_connection_state(is_ready=True, logged_in=True)
-
-    def test_not_ready_raises(self) -> None:
-        with pytest.raises(SessionError, match="transport is not connected"):
-            validate_connection_state(is_ready=False, logged_in=True)
-
-    def test_not_logged_in_raises(self) -> None:
-        with pytest.raises(SessionError, match="not logged in"):
-            validate_connection_state(is_ready=True, logged_in=False)
-
-    def test_neither_ready_nor_logged_in_raises_not_connected(self) -> None:
-        """When both are False, is_ready is checked first."""
-        with pytest.raises(SessionError, match="transport is not connected"):
-            validate_connection_state(is_ready=False, logged_in=False)
-
-    def test_is_session_error_subclass_of_runtime_error(self) -> None:
-        with pytest.raises(RuntimeError):
-            validate_connection_state(is_ready=False, logged_in=True)
-
-    def test_is_session_error_subclass_of_pymt5_error(self) -> None:
-        from pymt5.exceptions import PyMT5Error
-
-        with pytest.raises(PyMT5Error):
-            validate_connection_state(is_ready=True, logged_in=False)

@@ -112,7 +112,7 @@ def pad_ascii(value: str, size: int) -> bytes:
     """
     if size <= 0:
         return b""
-    raw = truncate_ascii(value, size)
+    raw = value.encode("latin1", errors="ignore")[:size]
     return raw.ljust(size, b"\x00")
 
 
@@ -160,22 +160,7 @@ def decode_utf16le(data: bytes) -> str:
         The decoded text preceding the first two-byte NUL code unit.
 
     """
-    result = []
-    i = 0
-    while i + 1 < len(data):
-        code = int.from_bytes(data[i : i + 2], "little")
-        if code == 0:
-            break
-        if 0xD800 <= code <= 0xDBFF and i + 3 < len(data):
-            low = int.from_bytes(data[i + 2 : i + 4], "little")
-            if 0xDC00 <= low <= 0xDFFF:
-                result.append(chr(0x10000 + ((code - 0xD800) << 10) + low - 0xDC00))
-                i += 4
-                continue
-        # Preserve unpaired legacy surrogates rather than rejecting the buffer.
-        result.append(chr(code))
-        i += 2
-    return "".join(result)
+    return data[: len(data) // 2 * 2].decode("utf-16-le", errors="surrogatepass").split("\x00", 1)[0]
 
 
 def pad_bytes(value: bytes, size: int) -> bytes:

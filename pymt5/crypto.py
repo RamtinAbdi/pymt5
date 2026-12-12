@@ -12,7 +12,7 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from pymt5.constants import INITIAL_KEY_OBFUSCATED
 from pymt5.exceptions import ProtocolError
-from pymt5.helpers import hex_to_bytes, obfuscation_decode
+from pymt5.helpers import obfuscation_decode
 
 
 class AESCipher:
@@ -97,7 +97,7 @@ def initial_key_bytes() -> bytes:
         the resulting hexadecimal text.
 
     """
-    return hex_to_bytes(obfuscation_decode(INITIAL_KEY_OBFUSCATED))
+    return bytes.fromhex(obfuscation_decode(INITIAL_KEY_OBFUSCATED))
 
 
 def initial_cipher() -> AESCipher:

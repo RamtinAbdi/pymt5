@@ -71,7 +71,7 @@ from pymt5.constants import MT5_TERMINAL_VERSION as MT5_TERMINAL_VERSION
 from pymt5.constants import OBSERVED_WEBTERMINAL_BUILD_RELEASE_DATES as OBSERVED_WEBTERMINAL_BUILD_RELEASE_DATES
 from pymt5.events import HealthStatus
 from pymt5.exceptions import AuthenticationError, PyMT5Error, SessionError, ValidationError
-from pymt5.helpers import build_client_id, bytes_to_hex
+from pymt5.helpers import build_client_id
 from pymt5.protocol import SeriesCodec
 from pymt5.transport import CommandResult, MT5WebSocketTransport
 
@@ -1020,7 +1020,7 @@ class MT5WebClient(_PushHandlersMixin, _AccountMixin, _MarketDataMixin, _Trading
             logger.info("logged in: login=%d session=%d", login, int(session_id))
             if auto_heartbeat:
                 self._start_heartbeat()
-            return bytes_to_hex(token_bytes), int(session_id)
+            return token_bytes.hex(), int(session_id)
 
     async def ping(self) -> None:
         """Send a heartbeat command and wait for its response.

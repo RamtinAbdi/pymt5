@@ -39,7 +39,6 @@ from pymt5.helpers import (
     encode_utf16le,
     pad_ascii,
     pad_bytes,
-    random_command_prefix,
     strip_fixed_string,
 )
 
@@ -137,7 +136,7 @@ def build_command(command: int, payload: bytes | None = None) -> bytes:
 
     """
     body = payload or b""
-    return random_command_prefix() + struct.pack("<H", command) + body
+    return os.urandom(2) + struct.pack("<H", command) + body
 
 
 def parse_response_frame(data: bytes) -> ResponseFrame:
